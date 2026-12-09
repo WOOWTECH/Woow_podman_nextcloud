@@ -47,6 +47,11 @@ belong to nextcloud.target: group stop/start and cold-backup recovery include bo
 A bounded 2 GiB tmpfs for Collabora's jail avoids document-load refusal when the
 root disk is nearly full; it consumes memory, not new data-disk capacity.
 
+The gateway forwards only what document editing needs: it answers 404 for
+Collabora's admin console, its admin websocket and its metrics, and adds no
+credentials to any request (README: Office admin console, for local access when
+it is really needed).
+
 The installer generates the Office password as a Podman secret. Backups include
 that secret and the gateway configuration. To restore on a new host, restore the
 private environment/secrets and install matching units before restoring files

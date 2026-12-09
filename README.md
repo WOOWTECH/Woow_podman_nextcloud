@@ -196,6 +196,29 @@ The tunnel itself is deployed from
 [Woow_cloudflare_tunnel_webgui](https://github.com/WOOWTECH/Woow_cloudflare_tunnel_webgui);
 this repository does not install `cloudflared`.
 
+### Office (Collabora) admin console
+
+With Office on (`WOOW_OFFICE_ENABLED=1`), the same-origin gateway (`OFFICE_BIND:OFFICE_PORT`, the
+URL users open documents at) forwards only what document editing needs: Collabora's admin console
+(`/collabora-admin`, the admin pages under `/browser/dist/admin/` and `/browser/<version>/admin/`,
+the admin websocket `/cool/adminws` and `/cool/getMetrics`) answers 404, and the gateway adds no
+credentials to any request. Editing and Collabora's settings page in Nextcloud
+(Administration settings > Office) are not affected. The rules are in `config/gateway.conf`;
+`tests/test_office_gateway.py` checks them path by path.
+
+The console is not needed day to day. When you do need it, reach Collabora directly from your
+computer over SSH (bound to 127.0.0.1; you need `socat` locally and SSH to this host as the app's
+owner):
+
+```bash
+socat TCP-LISTEN:9980,bind=127.0.0.1,reuseaddr,fork \
+  EXEC:"ssh <user>@<host> podman exec -i nextcloud-gateway nc nextcloud-office 9980"
+```
+
+Then open `http://127.0.0.1:9980/browser/dist/admin/admin.html` and sign in as `admin` with the
+password that `podman secret inspect --showsecret --format '{{.SecretData}}' nextcloud-office-password`
+prints in a private terminal on the host. Stop socat afterwards.
+
 ## Upgrade
 
 The repository is the source of truth: bump `Image=` in `quadlet/nextcloud-app.container`,
