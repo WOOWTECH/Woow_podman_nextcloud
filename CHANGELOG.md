@@ -17,6 +17,7 @@
 - 新增 `scripts/settings.py`、`scripts/lib/woow_app_settings.py`（WOOWTECH 應用設定引擎 2.0.1，原樣
   複製自 Woow_cockpit，不在這裡修改）與 `config/settings.json`（欄位清單）。`scripts/install.sh` 每次
   執行都會寫入 `~/.config/nextcloud/package-dir`，設定頁靠它找到這份 checkout。
+- 設定引擎更新為 2.0.2（與 Woow_cockpit `app-settings/` 逐位元相同，測試釘住新的 SHA-256）：超過 2^53 的數字直接拒絕，不會再讓設定頁讀取失敗；podman 出錯時密碼欄顯示「無法確認」（`secret-unknown`），不再當成未設定，清除時也會拒絕；套用前先檢查整個請求與每個要改寫的 env 檔，之後的步驟失敗時逐項說明哪些已保存（`partial`），已保存的部分按「重新套用」即可生效；「重新套用」會再問一次原本要確認的事（`{"confirm": true}`）。測試用的假 podman 對不存在的 secret 改用 podman 自己的「no such secret」訊息回答。
 - **預設電話地區**：新的環境變數 `WOOW_DEFAULT_PHONE_REGION`（新安裝預設 `TW`）。新的
   `config/woow-before-starting.sh` 掛進映像的 `before-starting` hook 資料夾，每次啟動 app 容器時以
   `occ` 把它寫進 `config.php` 的 `default_phone_region`；留空則不管理。hook 的任何錯誤都只記錄、
