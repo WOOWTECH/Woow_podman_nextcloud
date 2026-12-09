@@ -199,12 +199,15 @@ this repository does not install `cloudflared`.
 ### Office (Collabora) admin console
 
 With Office on (`WOOW_OFFICE_ENABLED=1`), the same-origin gateway (`OFFICE_BIND:OFFICE_PORT`, the
-URL users open documents at) forwards only what document editing needs: Collabora's admin console
-(`/collabora-admin`, the admin pages under `/browser/dist/admin/` and `/browser/<version>/admin/`,
-the admin websocket `/cool/adminws` and `/cool/getMetrics`) answers 404, and the gateway adds no
-credentials to any request. Editing and Collabora's settings page in Nextcloud
-(Administration settings > Office) are not affected. The rules are in `config/gateway.conf`;
-`tests/test_office_gateway.py` checks them path by path.
+URL users open documents at) forwards Collabora's `/hosting/`, `/browser/` and `/cool/` paths for
+document editing, but not its admin console: `/collabora-admin`, the admin pages under
+`/browser/dist/admin/` and `/browser/<version>/admin/`, the admin websocket `/cool/adminws` and
+`/cool/getMetrics` answer 404, and so does any request to those three paths whose address contains
+Collabora's hex-encoded form (`cool/0x…`), which editing does not use (the Office unit keeps
+`hexify_embedded_urls` off). The gateway adds no credentials to any request. Editing, Nextcloud's own
+addresses and Collabora's settings page in Nextcloud (Administration settings > Office) are not
+affected. The rules are in `config/gateway.conf`; `tests/test_office_gateway.py` checks them path by
+path.
 
 The console is not needed day to day. When you do need it, reach Collabora directly from your
 computer over SSH (bound to 127.0.0.1; you need `socat` locally and SSH to this host as the app's
