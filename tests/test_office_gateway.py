@@ -136,8 +136,17 @@ def if_matches(args, raw):
     return re.search(regex, raw, re.I if op == '~*' else 0) is not None
 
 
-def route(block, raw):
+def request_uri(target):
+    """$request_uri for a request-target. nginx keeps only the path and query of an absolute-form target
+    (GET http://host//cool/x HTTP/1.1 gives //cool/x), and forwards that same string upstream; the method and the
+    HTTP version (HEAD, POST, HTTP/1.0) do not change it."""
+    m = re.match(r'^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*(.*)$', target)
+    return (m.group(1) or '/') if m else target
+
+
+def route(block, target):
     """What the server does with a request: ('return', code) or ('proxy', upstream)."""
+    raw = request_uri(target)
     for name, args, children in block:  # server-level rewrite phase
         if name == 'if' and if_matches(args, raw):
             return action(children, raw)
@@ -175,6 +184,15 @@ ADMIN_PATHS = [
     '/cool/0x61646d696e7773', '/cool/0x61646D696E7773', '/cool/0x6765744d657472696373',
     '/cool/0x2f61646d696e7773', '/cool/0x3F61646d696e7773', '/cool/0x/adminws', '/cool/0x2f/?adminws',
     '/cool/adminws/../../hosting/discovery', '/cool/adminws/../../browser/dist/cool.html',
+    # Leading slashes: nginx merges them for location matching but keeps them in $request_uri and forwards them, and
+    # Collabora 26.04.6 and later collapse them; the same in absolute form (any method, HTTP/1.0 too).
+    '//cool/adminws', '//cool/getMetrics', '///cool/getMetrics', '//cool//adminws', '//cool/?adminws',
+    '////cool/adminws/', '//cool/getmetrics?x=1', '//cool/0x61646d696e7773', '//cool/0x2f/?adminws',
+    'http://cloud.example.invalid//cool/adminws', 'http://cloud.example.invalid///cool/getMetrics?x=1',
+    'HTTP://cloud.example.invalid//cool//adminws', 'http://cloud.example.invalid/cool/adminws',
+    'http://cloud.example.invalid:8080//cool/getMetrics',
+    '//collabora-admin/', '//browser/dist/admin/admin.html', f'///browser/{HASH}/admin/adminSettings.html',
+    f'http://cloud.example.invalid//browser/{HASH}/admin/admin.html', 'http://cloud.example.invalid//collabora-admin',
 ]
 
 EDITING_PATHS = [
@@ -186,6 +204,7 @@ EDITING_PATHS = [
     '/cool/https%3A%2F%2Fcloud.example.invalid%2Findex.php%2Fapps%2Frichdocuments%2Fwopi%2Ffiles%2F12_oc/ws'
     '?WOPISrc=https%3A%2F%2Fcloud.example.invalid%2Findex.php%2Fapps%2Frichdocuments%2Fwopi%2Ffiles%2F12_oc&compat=/ws',
     '/cool/clipboard?WOPISrc=x&ServerId=1&ViewId=0&Tag=t', '/cool/media?WOPISrc=x&Tag=t',
+    'http://cloud.example.invalid/hosting/discovery', f'http://cloud.example.invalid/browser/{HASH}/cool.html',
     # The editor's fallback without websockets (proxy socket): the websocket URL + /<session>/<command>/<serial>,
     # the session a hex string.
     '/cool/https%3A%2F%2Fcloud.example.invalid%2Findex.php%2Fapps%2Frichdocuments%2Fwopi%2Ffiles%2F12_oc/ws'
@@ -227,7 +246,8 @@ class OfficeGateway(unittest.TestCase):
 
     def test_admin_console_answers_404(self):
         for path in ADMIN_PATHS:
-            self.assertEqual(route(self.block, path), ('return', '404'), path)
+            with self.subTest(path=path):
+                self.assertEqual(route(self.block, path), ('return', '404'))
 
     def test_editing_is_still_proxied_to_collabora(self):
         for path in EDITING_PATHS:
@@ -235,7 +255,8 @@ class OfficeGateway(unittest.TestCase):
 
     def test_hex_form_answers_404(self):
         for path in HEX_PATHS:
-            self.assertEqual(route(self.block, path), ('return', '404'), path)
+            with self.subTest(path=path):
+                self.assertEqual(route(self.block, path), ('return', '404'))
 
     def test_every_location_that_reaches_collabora_refuses_the_hex_form(self):
         rule = ['if', ['($request_uri', '~*', 'cool/0x', ')'], [['return', ['404'], None]]]
@@ -296,6 +317,11 @@ class OfficeGateway(unittest.TestCase):
         self.assertEqual(route(block, '/d/X/0X1'), ('return', '7'))
         self.assertEqual(route(block, '/d/a?b=x/0x'), ('return', '7'))
         self.assertEqual(route(block, '/q/../d/x/0x'), ('return', '7'))
+        # Absolute form: only the path and query count, as nginx's $request_uri.
+        self.assertEqual(request_uri('http://h//cool/x?y'), '//cool/x?y')
+        self.assertEqual(request_uri('HTTPS://h:8080/a'), '/a')
+        self.assertEqual(request_uri('//cool/x'), '//cool/x')
+        self.assertEqual(route(block, 'http://h//d/x/0x'), ('return', '7'))
 
 
 if __name__ == '__main__':

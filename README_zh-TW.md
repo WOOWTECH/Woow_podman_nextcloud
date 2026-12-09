@@ -194,7 +194,7 @@ tunnel 本身由
 開啟線上文件（`WOOW_OFFICE_ENABLED=1`）後，同源閘道（`OFFICE_BIND:OFFICE_PORT`，也就是使用者開啟線上
 文件的網址）為了文件編輯轉送 Collabora 的 `/hosting/`、`/browser/` 與 `/cool/`，但不轉送管理主控台：
 `/collabora-admin`、`/browser/dist/admin/` 與 `/browser/<版本>/admin/` 下的管理頁、管理用 websocket
-`/cool/adminws` 與 `/cool/getMetrics` 一律回 404；這三個路徑中，位址含 Collabora 十六進位編碼形式
+`/cool/adminws` 與 `/cool/getMetrics` 一律回 404（不論開頭有幾個斜線、是否以完整網址形式送出）；這三個路徑中，位址含 Collabora 十六進位編碼形式
 （`cool/0x…`）的請求也回 404，文件編輯不會用到這種位址（線上文件的單元固定關閉 `hexify_embedded_urls`）。
 閘道不會替任何請求帶入帳密。文件編輯、Nextcloud 本身的位址與 Nextcloud「管理設定 → Office」裡的
 Collabora 設定頁不受影響。設定在 `config/gateway.conf`，`tests/test_office_gateway.py` 會逐條路徑檢查。

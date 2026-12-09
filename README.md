@@ -202,7 +202,7 @@ With Office on (`WOOW_OFFICE_ENABLED=1`), the same-origin gateway (`OFFICE_BIND:
 URL users open documents at) forwards Collabora's `/hosting/`, `/browser/` and `/cool/` paths for
 document editing, but not its admin console: `/collabora-admin`, the admin pages under
 `/browser/dist/admin/` and `/browser/<version>/admin/`, the admin websocket `/cool/adminws` and
-`/cool/getMetrics` answer 404, and so does any request to those three paths whose address contains
+`/cool/getMetrics` answer 404 (with any number of leading slashes, also in absolute form), and so does any request to those three paths whose address contains
 Collabora's hex-encoded form (`cool/0x…`), which editing does not use (the Office unit keeps
 `hexify_embedded_urls` off). The gateway adds no credentials to any request. Editing, Nextcloud's own
 addresses and Collabora's settings page in Nextcloud (Administration settings > Office) are not
