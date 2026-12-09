@@ -145,8 +145,13 @@ app_render() {
   if app_office_enabled; then cp -p "$REPO"/quadlet/optional/*.container "$w/src/"; fi
   sed -i "s|^Image=.*|Image=$APP_IMAGE|" "$w/src/nextcloud-app.container"
   ql_render "$w/src" "$env" "$REPO/quadlet/render-vars" "$w/out" "${RENDER_ARGS[@]}"
+  mkdir -p "$w/out/config"
+  # The entrypoint runs the before-starting hook as www-data, so it must be readable and
+  # executable by everyone whatever umask the checkout was made with (a 0700 copy would stop
+  # the container); ql_install_files installs it with this mode.
+  cp -p "$REPO/config/woow-before-starting.sh" "$w/out/config/woow-before-starting.sh"
+  chmod 0755 "$w/out/config/woow-before-starting.sh"
   if app_office_enabled; then
-    mkdir -p "$w/out/config"
     cp -p "$REPO/config/gateway.conf" "$w/out/config/gateway.conf"
   fi
   ql_dryrun "$w/out" --verify --ref-dir "$QDIR" || ql_die "the rendered units failed the dry-run; nothing was installed"
@@ -177,6 +182,34 @@ app_env_mark_if_changed() {
 app_env_record() {
   [[ ${QL_DRY_RUN:-0} == 1 ]] && return 0
   mkdir -p "$APP_STATE_DIR" && app_env_hash >"$APP_STATE_DIR/env.sha256"
+}
+
+# ---- the settings page (scripts/settings.py, config/settings.json) ---------------------------
+# The Cockpit page "Tools > Applications > Nextcloud > Settings" runs scripts/settings.py of this
+# checkout as the owner; scripts/lib/woow_app_settings.py (vendored, never edited here) changes
+# ~/.config/nextcloud/nextcloud.env and then re-runs install.sh or restarts nextcloud-app.service.
+
+# app_record_package_dir: ~/.config/nextcloud/package-dir names this checkout (one absolute path,
+# mode 0600), which is how the page finds scripts/settings.py. Every install run writes it again,
+# so it follows a moved checkout; a --dry-run does not.
+app_record_package_dir() {
+  local dir=${ENV_FILE%/*}
+  [[ ${QL_DRY_RUN:-0} == 1 || ! -d $dir ]] && return 0
+  { (umask 077 && printf '%s\n' "$REPO" >"$dir/package-dir.tmp") && mv -f -- "$dir/package-dir.tmp" "$dir/package-dir"; } \
+    || ql_die "cannot write $dir/package-dir"
+}
+
+# app_settings_keep_office: the settings page cannot switch Office off once it is installed (the
+# engine has no one-way rule, and app_validate_env refuses the value: there is no removal plan).
+# When that change came from the page (WOOW_SETTINGS_CHANGES, set by the engine, names
+# office_enabled), put WOOW_OFFICE_ENABLED=1 back so the page shows what runs, then stop. QL_ENV
+# is loaded. A hand edit of the env file still meets app_validate_env's refusal unchanged.
+app_settings_keep_office() {
+  [[ ,${WOOW_SETTINGS_CHANGES:-}, == *,office_enabled,* ]] || return 0
+  [[ -f $QDIR/nextcloud-office.container ]] || return 0
+  app_office_enabled && return 0
+  ql_env_set "$ENV_FILE" WOOW_OFFICE_ENABLED 1
+  ql_die "Office (Collabora) is installed and cannot be switched off on the settings page; WOOW_OFFICE_ENABLED is 1 again and nothing else was changed"
 }
 
 # ---- Nextcloud itself ---------------------------------------------------------------------------

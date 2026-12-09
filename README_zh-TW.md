@@ -107,6 +107,7 @@ podman secret inspect --showsecret nextcloud-admin-password
 | `OVERWRITEPROTOCOL` | 空白 | 前面有 TLS 代理或 tunnel 但不送 `X-Forwarded-Proto` 時設為 `https` |
 | `OVERWRITECLIURL`、`TRUSTED_PROXIES` | 空白 | 由映像檔的 `reverse-proxy.config.php` 讀取 |
 | `PHP_MEMORY_LIMIT`、`PHP_UPLOAD_LIMIT` | `512M` | PHP 限制 |
+| `WOOW_DEFAULT_PHONE_REGION` | `TW` | 預設電話地區；每次啟動 app 容器時由 `config/woow-before-starting.sh` 寫進 `config.php`，留空則不管理 |
 
 每個 `HOST_*_DIR` 都是絕對路徑，或以 `%h/` 開頭代表家目錄。已經有 Nextcloud 資料的路徑會
 原地沿用，不會複製也不會搬移（決策 D9）。
@@ -128,6 +129,33 @@ podman secret inspect --showsecret nextcloud-admin-password
 
 Nextcloud 安裝完成後，是以 `config.php` 裡的 `dbpassword` 用 `oc_admin` 這個角色連線；那份
 設定屬於 html 目錄裡的 Nextcloud 自有狀態。
+
+### Cockpit 設定頁
+
+在 Cockpit「工具 → 應用軟體 → Nextcloud → 設定」可以直接改下列設定，項目與說明和 Home Assistant
+外掛、PaaS 一致。頁面以應用擁有者身分執行這份 checkout 的 `scripts/settings.py`（`install.sh`
+每次執行都會把 checkout 的路徑寫進 `~/.config/nextcloud/package-dir`），改的就是上面這個環境檔；
+「套用」在背景執行，結果與記錄顯示在頁面上。
+
+| 設定 | 鍵 | 生效方式 |
+|---|---|---|
+| PHP 記憶體上限（512M／1G／2G） | `PHP_MEMORY_LIMIT` | 重新啟動 `nextcloud-app.service` |
+| 上傳大小上限 | `PHP_UPLOAD_LIMIT` | 同上 |
+| 預設電話地區 | `WOOW_DEFAULT_PHONE_REGION` | 同上；啟動時寫進 `config.php` |
+| 線上文件（Collabora） | `WOOW_OFFICE_ENABLED` | 重新執行 `install.sh`；**開啟後不能在這裡關閉** |
+| 進階：線上文件網址 | `OFFICE_ORIGIN` | 重新執行 `install.sh` |
+| 進階：強制使用的通訊協定、背景工作使用的網址、信任的反向代理 | `OVERWRITEPROTOCOL`、`OVERWRITECLIURL`、`TRUSTED_PROXIES` | 重新啟動 `nextcloud-app.service` |
+
+維護動作「設定線上文件」執行 `scripts/configure-office.sh`（開啟線上文件並套用完成後才能用）。
+停止中的 Nextcloud 不會被頁面啟動：新值在下次啟動時生效。
+
+**上傳大小上限**是 PHP 的 `upload_max_filesize` 與 `post_max_size`，也就是單一請求的上限。Nextcloud
+網頁與官方桌面、手機 App 會把大檔案分段上傳，每段都遠小於這個值，所以它主要影響一次送出整個檔案的
+工具（例如部分 WebDAV 用戶端）。單一請求另受映像內 Apache `LimitRequestBody`（`APACHE_BODY_LIMIT`，
+預設 1 GiB）限制，經 Cloudflare 通道時每個請求最多約 100 MB。
+
+時區與寄信不是這裡的設定，請在 Nextcloud 裡設定：寄信伺服器在「管理設定 → 基本設定」，時間則依
+使用者的瀏覽器與個人設定顯示。
 
 ## 日常操作
 

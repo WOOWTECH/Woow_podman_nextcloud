@@ -4,7 +4,8 @@
 #   HOST_BIND / HOST_PORT          the publish address (127.0.0.1:18080 by default)
 #   HOST_HTML_DIR / HOST_DATA_DIR  /var/www/html and the user files below it
 # The same file is passed to the container with --env-file, so the image's settings
-# (NEXTCLOUD_TRUSTED_DOMAINS, OVERWRITEPROTOCOL, PHP_MEMORY_LIMIT, ...) live there.
+# (NEXTCLOUD_TRUSTED_DOMAINS, OVERWRITEPROTOCOL, PHP_MEMORY_LIMIT, ...) live there, and so does
+# WOOW_DEFAULT_PHONE_REGION, which the before-starting hook below writes into config.php.
 #
 # Reaching the database and Redis without editing config.php:
 #   NC_dbhost=nextcloud-db      Nextcloud reads every NC_<key> environment variable as an
@@ -31,6 +32,11 @@ Image=docker.io/library/nextcloud:35.0.3-apache
 Network=nextcloud.network
 Volume=@@HOST_HTML_DIR@@:/var/www/html
 Volume=@@HOST_DATA_DIR@@:/var/www/html/data
+# The image's entrypoint runs every executable *.sh of this folder as www-data before Apache
+# starts. config/woow-before-starting.sh writes the config.php settings that the env file holds
+# (WOOW_DEFAULT_PHONE_REGION), so a restart applies a change from the settings page. It never
+# fails the start; install.sh installs it with mode 0755.
+Volume=%h/.config/nextcloud/woow-before-starting.sh:/docker-entrypoint-hooks.d/before-starting/50-woow-settings.sh:ro
 PublishPort=@@HOST_BIND@@:@@HOST_PORT@@:80
 EnvironmentFile=%h/.config/nextcloud/nextcloud.env
 # --env beats --env-file, so these cannot drift from the database unit.

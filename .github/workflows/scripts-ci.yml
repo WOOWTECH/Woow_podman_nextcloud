@@ -8,6 +8,10 @@
 #
 # tests/version-check.sh drives app_image_version/app_pg_major_image (scripts/app.sh), the
 # pre-flight image-version readers, against the same podman double.
+#
+# tests/test_app_settings.py (run by the unittest step) checks the settings page contract:
+# the vendored engine and its stub, config/settings.json, and get/apply/action/doc through
+# scripts/settings.py against PATH shims of systemctl, systemd-run and podman.
 name: scripts-ci
 
 on:
@@ -32,6 +36,9 @@ jobs:
 
       - name: shellcheck the test doubles
         run: shellcheck -x tests/shims/podman tests/shims/systemctl
+
+      - name: shellcheck the app container's start hook (config/ is outside the quadlet-ci globs)
+        run: shellcheck config/woow-before-starting.sh
 
       - name: Legacy rollback model (rename vs capture)
         run: tests/rollback-model.sh
