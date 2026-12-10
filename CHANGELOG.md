@@ -5,6 +5,8 @@
 
 ## 未發布
 
+- Settings engine 2.0.3 candidate (Woow_cockpit commit `07c1731e0087e78274d846d540e377fc8159e379`): bound replay checks the observed run ID under the settings lock; new run IDs include random entropy. Legacy unbound replay remains available to old clients.
+
 - **Cockpit 設定頁**：「工具 → 應用軟體 → Nextcloud → 設定」可以直接修改這個套件的設定，項目與說明
   和 Home Assistant 外掛、PaaS 對齊（三平台設定對齊）：
   - PHP 記憶體上限、上傳大小上限、預設電話地區：存好後重新啟動 Nextcloud。
