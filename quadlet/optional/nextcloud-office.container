@@ -13,7 +13,9 @@ Tmpfs=/opt/cool/child-roots:rw,size=2g,mode=1777
 Environment=aliasgroup1=@@OFFICE_ORIGIN@@
 Environment=server_name=@@OFFICE_AUTHORITY@@
 Environment=username=admin
-Environment="extra_params=--o:ssl.enable=false --o:ssl.termination=false --o:mount_jail_tree=false --o:security.seccomp=false --o:security.capabilities=false"
+# hexify_embedded_urls stays off: the editor then never uses the cool/0x<hex> URLs that the gateway refuses
+# (config/gateway.conf). It is Collabora's default; pinned so a different default cannot break editing.
+Environment="extra_params=--o:ssl.enable=false --o:ssl.termination=false --o:mount_jail_tree=false --o:security.seccomp=false --o:security.capabilities=false --o:hexify_embedded_urls=false"
 Secret=nextcloud-office-password,type=env,target=password
 Label=io.woowtech.app=nextcloud
 LogDriver=journald

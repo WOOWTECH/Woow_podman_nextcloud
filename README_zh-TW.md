@@ -189,6 +189,28 @@ tunnel 本身由
 [Woow_cloudflare_tunnel_webgui](https://github.com/WOOWTECH/Woow_cloudflare_tunnel_webgui)
 部署，這個 repo 不會安裝 `cloudflared`。
 
+### 線上文件（Collabora）管理主控台
+
+開啟線上文件（`WOOW_OFFICE_ENABLED=1`）後，同源閘道（`OFFICE_BIND:OFFICE_PORT`，也就是使用者開啟線上
+文件的網址）為了文件編輯轉送 Collabora 的 `/hosting/`、`/browser/` 與 `/cool/`，但不轉送管理主控台：
+`/collabora-admin`、`/browser/dist/admin/` 與 `/browser/<版本>/admin/` 下的管理頁、管理用 websocket
+`/cool/adminws` 與 `/cool/getMetrics` 一律回 404（不論開頭有幾個斜線、是否以完整網址形式送出）；這三個路徑中，位址含 Collabora 十六進位編碼形式
+（`cool/0x…`）的請求也回 404，文件編輯不會用到這種位址（線上文件的單元固定關閉 `hexify_embedded_urls`）。
+閘道不會替任何請求帶入帳密。文件編輯、Nextcloud 本身的位址與 Nextcloud「管理設定 → Office」裡的
+Collabora 設定頁不受影響。設定在 `config/gateway.conf`，`tests/test_office_gateway.py` 會逐條路徑檢查。
+
+平常用不到主控台。真的需要時，從自己的電腦經 SSH 直接連到 Collabora（只綁 127.0.0.1；自己的電腦要有
+`socat`，並能以應用擁有者身分 SSH 登入這台主機）：
+
+```bash
+socat TCP-LISTEN:9980,bind=127.0.0.1,reuseaddr,fork \
+  EXEC:"ssh <使用者>@<主機> podman exec -i nextcloud-gateway nc nextcloud-office 9980"
+```
+
+再用瀏覽器開 `http://127.0.0.1:9980/browser/dist/admin/admin.html`，帳號 `admin`，密碼在主機的私人
+終端機以 `podman secret inspect --showsecret --format '{{.SecretData}}' nextcloud-office-password`
+讀取。用完關掉 socat。
+
 ## 升級
 
 repo 就是版本的唯一真相：修改 `quadlet/nextcloud-app.container` 的 `Image=` 並 commit，然後：
