@@ -48,6 +48,7 @@ ql_lock "$APP"
 
 # ---- 2. per-host settings (D2: values come from the env file, never from the repo) ---------
 ql_env_ensure "$ENV_EXAMPLE" "$ENV_FILE"
+app_record_package_dir # the Cockpit settings page finds scripts/settings.py through it
 render_env=$ENV_FILE
 if [[ ! -f $ENV_FILE ]]; then
   render_env=$ENV_EXAMPLE # --dry-run on a fresh host: render the defaults
@@ -56,6 +57,7 @@ elif [[ $QL_ENV_CREATED == 1 ]]; then
   exit 0
 fi
 ql_env_load "$render_env"
+app_settings_keep_office
 app_validate_env
 html_dir=$(app_dir HOST_HTML_DIR)
 
@@ -129,6 +131,8 @@ gateway_changed=0
 if app_office_enabled && ! cmp -s "$WORK/out/config/gateway.conf" "$HOME/.config/nextcloud/gateway.conf"; then gateway_changed=1; fi
 changed=$(ql_install_files "$WORK/out" "$APP")
 if ((gateway_changed)); then ql_mark_changed "$APP" nextcloud-gateway.service; fi
+# A single-file bind mount keeps the old copy until the container is recreated.
+if [[ $changed == *config/woow-before-starting.sh* ]]; then ql_mark_changed "$APP" nextcloud-app.service; fi
 [[ -z $changed ]] || ql_info "changed: $(tr '\n' ' ' <<<"$changed")"
 [[ $render_env != "$ENV_FILE" ]] || app_env_mark_if_changed
 if [[ $dry == 1 ]]; then

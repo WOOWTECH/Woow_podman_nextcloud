@@ -112,6 +112,7 @@ work. Re-run `scripts/install.sh` after an edit: it restarts only what changed.
 | `OVERWRITEPROTOCOL` | empty | set `https` behind a TLS proxy or tunnel that sends no `X-Forwarded-Proto` |
 | `OVERWRITECLIURL`, `TRUSTED_PROXIES` | empty | read by the image's `reverse-proxy.config.php` |
 | `PHP_MEMORY_LIMIT`, `PHP_UPLOAD_LIMIT` | `512M` | PHP limits |
+| `WOOW_DEFAULT_PHONE_REGION` | `TW` | default phone region; `config/woow-before-starting.sh` writes it into `config.php` at every start of the app container. Empty: not managed |
 
 Each `HOST_*_DIR` is an absolute path, or starts with `%h/` for your home directory. A path
 that already holds a Nextcloud is adopted as it is — nothing is copied or moved (decision D9).
@@ -134,6 +135,37 @@ that already holds a Nextcloud is adopted as it is — nothing is copied or move
 
 Once Nextcloud is installed it authenticates as the `oc_admin` role with the `dbpassword` in
 `config.php`, which is Nextcloud-owned state inside the html directory.
+
+### The Cockpit settings page
+
+Cockpit's "Tools > Applications > Nextcloud > Settings" edits the settings below, with the same
+items and wording as the Home Assistant add-on and the PaaS. The page runs this checkout's
+`scripts/settings.py` as the app's owner (`install.sh` records the checkout in
+`~/.config/nextcloud/package-dir` on every run) and changes the env file above; "Apply" runs in
+the background and the page shows its result and log.
+
+| Setting | Key | Takes effect by |
+|---|---|---|
+| PHP memory limit (512M/1G/2G) | `PHP_MEMORY_LIMIT` | restarting `nextcloud-app.service` |
+| Upload size limit | `PHP_UPLOAD_LIMIT` | the same |
+| Default phone region | `WOOW_DEFAULT_PHONE_REGION` | the same; written into `config.php` at the start |
+| Office (Collabora) | `WOOW_OFFICE_ENABLED` | re-running `install.sh`; **once on, it cannot be switched off there** |
+| Advanced: Office URL | `OFFICE_ORIGIN` | re-running `install.sh` |
+| Advanced: forced protocol, URL for background jobs, trusted proxies | `OVERWRITEPROTOCOL`, `OVERWRITECLIURL`, `TRUSTED_PROXIES` | restarting `nextcloud-app.service` |
+
+The maintenance action "Configure Office" runs `scripts/configure-office.sh` (available once
+Office is on and installed). The page never starts a stopped Nextcloud: new values apply at
+its next start.
+
+The **upload size limit** is PHP's `upload_max_filesize` and `post_max_size`, the limit of one
+request. Nextcloud's web page and its desktop and mobile apps upload large files in chunks far
+smaller than that, so it mostly matters to tools that send a whole file in one request (some
+WebDAV clients). A single request is also capped by the image's Apache `LimitRequestBody`
+(`APACHE_BODY_LIMIT`, 1 GiB by default) and, through a Cloudflare tunnel, by about 100 MB.
+
+Time zone and mail are not settings here; set them in Nextcloud itself: the mail server under
+"Administration settings > Basic settings", while times follow each user's browser and personal
+settings.
 
 ## Operations
 

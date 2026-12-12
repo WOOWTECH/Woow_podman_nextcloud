@@ -16,6 +16,18 @@ QDIR=$work/refs
 mkdir "$QDIR"
 app_render "$work/base" "$work/settings.env"
 [[ ! -f $work/base/out/nextcloud-office.container ]]
+# The before-starting hook (default phone region) is always installed and mounted, and its mode
+# is 0755 even from a checkout made with umask 077: the entrypoint runs it as www-data, and a
+# hook www-data cannot read stops the container.
+grep -qx 'Volume=%h/.config/nextcloud/woow-before-starting.sh:/docker-entrypoint-hooks.d/before-starting/50-woow-settings.sh:ro' \
+  "$work/base/out/nextcloud-app.container"
+[[ $(stat -c %a "$work/base/out/config/woow-before-starting.sh") == 755 ]]
+mkdir -p "$work/private"
+cp -r "$REPO/quadlet" "$REPO/systemd" "$REPO/config" "$work/private/"
+chmod 0700 "$work/private/config/woow-before-starting.sh"
+REPO=$work/private app_render "$work/umask" "$work/settings.env"
+[[ $(stat -c %a "$work/umask/out/config/woow-before-starting.sh") == 755 ]]
+cmp "$work/umask/out/config/woow-before-starting.sh" "$REPO/config/woow-before-starting.sh"
 sed -i 's/WOOW_OFFICE_ENABLED=0/WOOW_OFFICE_ENABLED=1/' "$work/settings.env"
 ql_env_load "$work/settings.env"
 app_render "$work/office" "$work/settings.env"

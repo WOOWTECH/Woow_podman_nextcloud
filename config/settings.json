@@ -1,0 +1,147 @@
+{
+  "schema": 2,
+  "app": "nextcloud",
+  "title": "Nextcloud",
+  "env_file": ".config/nextcloud/nextcloud.env",
+  "version": [
+    {"image_tag": "quadlet/nextcloud-app.container"},
+    {"git": "describe"}
+  ],
+  "docs": {
+    "guide": "README_zh-TW.md",
+    "changelog": "CHANGELOG.md",
+    "homepage": "https://github.com/WOOWTECH/Woow_podman_nextcloud"
+  },
+  "units": ["nextcloud-app.service"],
+  "install": {"argv": ["scripts/install.sh"]},
+  "apply_timeout": 7200,
+  "fields": [
+    {
+      "key": "php_memory_limit",
+      "label": "PHP 記憶體上限",
+      "description": "大量縮圖或線上文件編輯時可調高；不要超過主機可用的記憶體。這是每個 PHP 程序的上限（memory_limit），網頁、背景工作與 occ 指令都適用。（預設：512M）儲存後會重新啟動 Nextcloud（約一分鐘無法使用）。",
+      "type": "select",
+      "options": [
+        {"value": "512M", "label": "512M"},
+        {"value": "1G", "label": "1G"},
+        {"value": "2G", "label": "2G"}
+      ],
+      "default": "512M",
+      "required": true,
+      "apply": "runtime",
+      "env": "PHP_MEMORY_LIMIT",
+      "restart": ["nextcloud-app.service"]
+    },
+    {
+      "key": "php_upload_limit",
+      "label": "上傳大小上限",
+      "description": "PHP 接受的單次上傳大小上限（upload_max_filesize 與 post_max_size），例如 512M、2G；超過的單次請求會被拒絕。Nextcloud 網頁與官方桌面、手機 App 會把大檔案分段上傳，每段都遠小於這個值，所以它主要影響一次送出整個檔案的上傳（例如部分 WebDAV 工具）。單一請求另受映像內 Apache 的 1 GiB 上限（APACHE_BODY_LIMIT）限制，經 Cloudflare 通道時每個請求最多約 100 MB。（預設：512M）儲存後會重新啟動 Nextcloud。",
+      "type": "text",
+      "maxlength": 7,
+      "pattern": "[1-9][0-9]{0,5}[KMG]",
+      "placeholder": "例如 512M、2G",
+      "default": "512M",
+      "required": true,
+      "apply": "runtime",
+      "env": "PHP_UPLOAD_LIMIT",
+      "restart": ["nextcloud-app.service"]
+    },
+    {
+      "key": "default_phone_region",
+      "label": "預設電話地區",
+      "description": "ISO 3166-1 國碼（兩個大寫字母，例如 TW、JP、US），用來判讀沒有國際冠碼的電話號碼。儲存後會重新啟動 Nextcloud，啟動時寫入 Nextcloud 設定（config.php 的 default_phone_region）。留空則不由這裡管理，保留 Nextcloud 原本的設定。",
+      "type": "text",
+      "maxlength": 2,
+      "pattern": "[A-Z]{2}",
+      "placeholder": "例如 TW",
+      "apply": "runtime",
+      "env": "WOOW_DEFAULT_PHONE_REGION",
+      "restart": ["nextcloud-app.service"]
+    },
+    {
+      "key": "office_enabled",
+      "label": "線上文件（Collabora）",
+      "description": "在 Nextcloud 裡直接開啟與編輯 Office 文件：安裝內建的 Collabora Online 與同源閘道（另一個連接埠，見「線上文件網址」），約多用 1–2 GB 記憶體。開啟後無法在這裡關閉。儲存後會重新執行安裝程式；完成後再執行維護動作「設定線上文件」。",
+      "type": "boolean",
+      "true_value": "1",
+      "false_value": "0",
+      "default": false,
+      "confirm_change": "開啟後會安裝 Collabora Online 與同源閘道（約多用 1–2 GB 記憶體），之後無法在這裡關閉。套用完成後，請執行維護動作「設定線上文件」完成 Nextcloud 端的設定，並確認「線上文件網址」是使用者連得到的網址。確定要開啟嗎？",
+      "apply": "install",
+      "env": "WOOW_OFFICE_ENABLED"
+    },
+    {
+      "key": "office_origin",
+      "label": "線上文件網址",
+      "description": "使用者開啟線上文件的網址：同源閘道的對外位址，只寫通訊協定、主機與連接埠，結尾不加 /，例如 https://cloud.example.com 或 http://192.168.1.10:18081。Collabora 只接受從這個網址開啟的文件，設錯時文件會打不開；這個主機名稱也要加進 Nextcloud 的信任網域。（預設：http://localhost:18081，只能在本機使用）儲存後會重新執行安裝程式；已設定過線上文件時，請再執行一次「設定線上文件」。",
+      "type": "text",
+      "group": "advanced",
+      "maxlength": 300,
+      "pattern": "https?://([A-Za-z0-9][A-Za-z0-9.-]*|\\[[0-9A-Fa-f:]+\\])(:[0-9]{1,5})?",
+      "placeholder": "例如 https://cloud.example.com",
+      "default": "http://localhost:18081",
+      "required": true,
+      "apply": "install",
+      "env": "OFFICE_ORIGIN"
+    },
+    {
+      "key": "overwriteprotocol",
+      "label": "強制使用的通訊協定",
+      "description": "使用者經 TLS 反向代理或通道（例如 Cloudflare Tunnel）連線、但代理沒有送 X-Forwarded-Proto 時設為 https，Nextcloud 產生的連結才會是 https://。直接連線時選「自動」。儲存後會重新啟動 Nextcloud。",
+      "type": "select",
+      "group": "advanced",
+      "options": [
+        {"value": "", "label": "自動（不覆寫）"},
+        {"value": "https", "label": "https"},
+        {"value": "http", "label": "http"}
+      ],
+      "default": "",
+      "apply": "runtime",
+      "env": "OVERWRITEPROTOCOL",
+      "restart": ["nextcloud-app.service"]
+    },
+    {
+      "key": "overwritecliurl",
+      "label": "背景工作使用的網址",
+      "description": "Nextcloud 在背景工作與 occ 指令中產生連結（例如通知信裡的連結）時使用的完整網址，例如 https://cloud.example.com。留空則由 Nextcloud 自行判斷。儲存後會重新啟動 Nextcloud。",
+      "type": "url",
+      "group": "advanced",
+      "placeholder": "例如 https://cloud.example.com",
+      "default": "",
+      "apply": "runtime",
+      "env": "OVERWRITECLIURL",
+      "restart": ["nextcloud-app.service"]
+    },
+    {
+      "key": "trusted_proxies",
+      "label": "信任的反向代理",
+      "description": "實際把請求轉給 Nextcloud 的反向代理位址，以空白分隔的 IP 或 CIDR（例如 10.89.0.1 172.16.0.0/12）。Nextcloud 只採信這些來源送來的 X-Forwarded-* 標頭，日誌與暴力破解防護才看得到使用者的真實 IP。留空則不信任任何代理。儲存後會重新啟動 Nextcloud。",
+      "type": "text",
+      "group": "advanced",
+      "maxlength": 1000,
+      "allow_chars": " ",
+      "pattern": "[0-9A-Fa-f:.]+(/[0-9]{1,3})?( [0-9A-Fa-f:.]+(/[0-9]{1,3})?)*",
+      "placeholder": "例如 10.89.0.1",
+      "default": "",
+      "apply": "runtime",
+      "env": "TRUSTED_PROXIES",
+      "restart": ["nextcloud-app.service"]
+    }
+  ],
+  "actions": [
+    {
+      "id": "configure-office",
+      "label": "設定線上文件",
+      "description": "開啟「線上文件（Collabora）」並套用完成後執行一次：安裝經審核版本的 Nextcloud Office App（richdocuments，會先下載並驗證檔案），並把它指向「線上文件網址」。之後改了線上文件網址也要再執行一次。Collabora 與閘道必須正在執行。",
+      "confirm": "會下載並安裝經審核版本的 Nextcloud Office App（richdocuments），並把它指向「線上文件網址」。執行期間 Nextcloud 照常可用。確定要執行嗎？",
+      "argv": ["scripts/configure-office.sh"],
+      "timeout": 900,
+      "available_when": {
+        "env": "WOOW_OFFICE_ENABLED",
+        "in": ["1"],
+        "default": "0",
+        "note": "先開啟「線上文件（Collabora）」並套用完成後才能使用。"
+      }
+    }
+  ]
+}
