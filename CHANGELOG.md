@@ -5,6 +5,8 @@
 
 ## 未發布
 
+- `tests/smoke.sh`：Redis 主機檢查也接受 `tcp://nextcloud-redis`。35.0.3 映像的 `config/redis.config.php`（nextcloud/docker 580999b9）會在 `REDIS_HOST` 前加上 `tcp://`，舊的檢查因此判定失敗，讓全新安裝、設定頁套用「線上文件」兩欄（重跑安裝程式）回報結束碼 1，`scripts/upgrade.sh` 也會在煙霧測試失敗後自動回退。其他主機或協定（`tls://`、`unix://`、別的容器）仍判定失敗。新增 `tests/redis-host.sh`（scripts-ci）。
+
 - Settings engine 2.0.4 candidate: refuse settings, actions and retries when systemd state cannot be confirmed, before writing settings or starting a job; pinned by SHA-256.
 
 - Settings engine 2.0.3 candidate (Woow_cockpit commit `07c1731e0087e78274d846d540e377fc8159e379`): bound replay checks the observed run ID under the settings lock; new run IDs include random entropy. Legacy unbound replay remains available to old clients.

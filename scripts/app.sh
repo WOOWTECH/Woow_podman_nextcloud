@@ -521,3 +521,10 @@ app_validate_transition() {
     ql_die "upgrade to reviewed 34.0.6 first: WOOW_NEXTCLOUD_IMAGE=docker.io/library/nextcloud:34.0.6-apache scripts/upgrade.sh"
   fi
 }
+
+# app_redis_host_ok <value of occ config:system:get redis host>: the bridge name, bare (older images, adopted
+# config.php) or with the tcp:// scheme the image adds since nextcloud/docker 580999b9. Any other host or scheme
+# (tls://, unix://, another container) is not this stack's Redis.
+app_redis_host_ok() {
+  [[ $1 == "$REDIS_CONTAINER" || $1 == "tcp://$REDIS_CONTAINER" ]]
+}

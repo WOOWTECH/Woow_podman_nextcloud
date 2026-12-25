@@ -70,7 +70,10 @@ fi
 dbhost=$(app_occ config:system:get dbhost 2>/dev/null | tr -d '\r\n' || true)
 if [[ $dbhost == "$DB_CONTAINER" ]]; then ok "dbhost is $dbhost"; else bad "dbhost is '${dbhost:-?}', expected $DB_CONTAINER (NC_dbhost override)"; fi
 redishost=$(app_occ config:system:get redis host 2>/dev/null | tr -d '\r\n' || true)
-if [[ $redishost == "$REDIS_CONTAINER" ]]; then ok "redis host is $redishost"; else bad "redis host is '${redishost:-?}', expected $REDIS_CONTAINER"; fi
+# The image's config/redis.config.php builds the host from REDIS_HOST. Since nextcloud/docker 580999b9
+# (2026-10, in the 35.0.3 image) it adds the scheme: tcp://nextcloud-redis (REDIS_PROTOCOL is not set by the unit).
+# Older images and config.php copies of an adopted instance hold the bare name.
+if app_redis_host_ok "$redishost"; then ok "redis host is $redishost"; else bad "redis host is '${redishost:-?}', expected $REDIS_CONTAINER or tcp://$REDIS_CONTAINER"; fi
 pong=$(podman exec "$REDIS_CONTAINER" redis-cli ping 2>/dev/null | tr -d '\r\n' || true)
 if [[ $pong == PONG ]]; then ok "redis answers PONG"; else bad "redis-cli ping returned '${pong:-nothing}'"; fi
 
