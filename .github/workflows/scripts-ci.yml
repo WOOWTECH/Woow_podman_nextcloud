@@ -43,6 +43,9 @@ jobs:
       - name: Legacy rollback model (rename vs capture)
         run: tests/rollback-model.sh
 
+      - name: Smoke test accepts the Redis host the image reports (bare or tcp://)
+        run: tests/redis-host.sh
+
       - name: Legacy version-check pre-flight (pipefail-safety, not-cached-locally)
         run: tests/version-check.sh
 
