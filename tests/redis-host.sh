@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tests/redis-host.sh: tests/smoke.sh accepts the Redis host as the image reports it (bare bridge name or tcp://),
 # and nothing else. Static: no Podman, no Nextcloud.
+# shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 # shellcheck source=../scripts/lib/quadlet-lib.sh
