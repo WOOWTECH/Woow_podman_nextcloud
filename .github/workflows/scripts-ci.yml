@@ -38,3 +38,8 @@ jobs:
 
       - name: Legacy version-check pre-flight (pipefail-safety, not-cached-locally)
         run: tests/version-check.sh
+
+      - name: Office gateway refuses Collabora's admin console (tests/test_office_gateway.py)
+        run: |
+          python3 --version
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
