@@ -16,7 +16,8 @@
 #   --no-data   skip the user files, for an instance whose data is backed up by other means
 #
 # Unlike the old scripts/backup.sh, a failing `occ maintenance:mode --on` aborts the backup
-# instead of being swallowed by `|| true`, and everything runs as www-data.
+# instead of being swallowed by `|| true` (after retries within NEXTCLOUD_OCC_RETRY_S seconds,
+# 180, with occ's own output), and everything runs as www-data.
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -57,7 +58,7 @@ finish() {
     stopped=0
   fi
   if ((maint)); then
-    app_occ maintenance:mode --off >/dev/null 2>&1 || ql_warn "could not switch maintenance mode off: occ maintenance:mode --off"
+    app_occ_retry "$OCC_RETRY_S" maintenance:mode --off >/dev/null || ql_warn "could not switch maintenance mode off (what occ printed is above): occ maintenance:mode --off"
     maint=0
   fi
   return $rc

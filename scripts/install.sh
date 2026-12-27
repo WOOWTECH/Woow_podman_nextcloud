@@ -15,6 +15,8 @@
 #
 # Once Nextcloud is up, it ensures cron background jobs, pgvector, missing indices and
 # Collabora Office are configured. These steps are safe to repeat after an interrupted run.
+# An occ call that still fails after NEXTCLOUD_OCC_RETRY_S seconds (180) stops it with occ's
+# own output.
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -135,13 +137,16 @@ ql_apply_units "$APP" "${units[@]}"
 app_env_record
 
 # ---- 7. configure Nextcloud after it is ready. These operations are idempotent, so a
-# failed first run can be resumed without leaving cron or vector unconfigured.
+# failed first run can be resumed without leaving cron or vector unconfigured. Every occ call
+# is retried within OCC_RETRY_S: a call that still fails stops the script with occ's own
+# output, never silently.
 ((!fresh)) || ql_info "first install: admin user $(ql_env_get NEXTCLOUD_ADMIN_USER admin); password: podman secret inspect --showsecret $SECRET_ADMIN"
 app_wait_status "$smoke_timeout" || ql_die "Nextcloud did not finish its setup; see: journalctl --user -u nextcloud-app.service -n 100"
-app_occ background:cron >/dev/null
-podman exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -q -c 'CREATE EXTENSION IF NOT EXISTS vector' >/dev/null
-app_occ db:add-missing-indices >/dev/null
-"$REPO/scripts/configure-office.sh"
+app_occ_retry "$OCC_RETRY_S" background:cron >/dev/null || ql_die "occ background:cron failed (what it printed is above)"
+podman exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -q -c 'CREATE EXTENSION IF NOT EXISTS vector' >/dev/null \
+  || ql_die "could not create the vector extension in the $DB_NAME database (psql's error is above)"
+app_occ_retry "$OCC_RETRY_S" db:add-missing-indices >/dev/null || ql_die "occ db:add-missing-indices failed (what it printed is above)"
+"$REPO/scripts/configure-office.sh" || ql_die "scripts/configure-office.sh failed (its messages are above)"
 
 # ---- 8. smoke ------------------------------------------------------------------------------
 if ((no_smoke)); then

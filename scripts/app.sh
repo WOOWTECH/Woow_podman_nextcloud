@@ -26,6 +26,11 @@ SECRET_ADMIN=nextcloud-admin-password
 SECRET_OFFICE=nextcloud-office-password
 OFFICE_CONTAINER=nextcloud-office
 GATEWAY_CONTAINER=nextcloud-gateway
+# Seconds an occ call that must succeed keeps trying (app_occ_retry): right after a restart the app can fail
+# its name lookups of nextcloud-db and nextcloud-redis for 20 to 50 s, and one call can hang in them about as
+# long. NEXTCLOUD_OCC_RETRY_S in the environment overrides it.
+OCC_RETRY_S=${NEXTCLOUD_OCC_RETRY_S:-180}
+[[ $OCC_RETRY_S =~ ^[0-9]{1,5}$ ]] || OCC_RETRY_S=180
 DATA_DIR_KEYS=(HOST_HTML_DIR HOST_DATA_DIR HOST_POSTGRES_DIR HOST_REDIS_DIR)
 # Units whose container reads ~/.config/nextcloud/nextcloud.env.
 ENV_READERS=(nextcloud-app.service nextcloud-office.service)
@@ -209,9 +214,10 @@ app_pg_major_image() {
   sed -n 's/^PG_MAJOR=//p' <<<"$out" | tail -n1
 }
 # app_maintenance on|off: fails loudly. The old scripts hid this behind `|| true`, which is
-# how backups ended up being taken without maintenance mode.
+# how backups ended up being taken without maintenance mode. Retried within OCC_RETRY_S
+# (app_occ_retry); occ's own output is shown when it still fails.
 app_maintenance() {
-  app_occ maintenance:mode "--$1" >/dev/null || ql_die "occ maintenance:mode --$1 failed"
+  app_occ_retry "$OCC_RETRY_S" maintenance:mode "--$1" >/dev/null || ql_die "occ maintenance:mode --$1 failed (what it printed is above)"
   ql_info "maintenance mode $1"
 }
 # app_wait_status <timeout> [version]: wait until status.php answers, the instance is
@@ -234,6 +240,60 @@ app_wait_status() {
     fi
     sleep "${QL_POLL_INTERVAL:-5}"
   done
+}
+
+# _app_show_output <text>...: what a failed command printed, indented, on stderr. The first 25 lines: an occ
+# exception starts with its message, the stack trace follows.
+_app_show_output() {
+  local all n
+  all=$(printf '%s\n' "$@" | sed '/^[[:space:]]*$/d')
+  if [[ -z $all ]]; then
+    printf '    (it printed nothing)\n' >&2
+    return 0
+  fi
+  n=$(wc -l <<<"$all")
+  head -n 25 <<<"$all" | sed 's/^/    /' >&2
+  ((n <= 25)) || printf '    ... and %d more line(s)\n' "$((n - 25))" >&2
+}
+
+# app_retry <seconds> <what> <command...>: a step that must succeed, run where the app can stall for a while
+# (after a restart of a part of the stack). A failed run is repeated every QL_POLL_INTERVAL (5) seconds until
+# <seconds> have passed. On success it prints the command's standard output. After the last failure it prints, on
+# stderr, everything the command printed - its standard output too, because occ reports an unhandled exception
+# there - and returns the command's exit code: a caller that sends the output to /dev/null still shows why it stops.
+app_retry() {
+  local bound=${1:?usage: app_retry <seconds> <what> <command...>} what=${2:?usage: app_retry <seconds> <what> <command...>}
+  shift 2
+  local deadline=$((SECONDS + bound)) tries=0 rc out err errf
+  errf=$(mktemp "${TMPDIR:-/tmp}/$APP-retry.XXXXXX") || { ql_warn "$what: cannot create a temporary file"; return 1; }
+  while :; do
+    tries=$((tries + 1))
+    rc=0
+    out=$("$@" 2>"$errf") || rc=$?
+    err=$(<"$errf")
+    if ((rc == 0)); then
+      rm -f -- "$errf"
+      [[ -z $err ]] || printf '%s\n' "$err" >&2
+      ((tries == 1)) || ql_info "$what succeeded at attempt $tries"
+      [[ -z $out ]] || printf '%s\n' "$out"
+      return 0
+    fi
+    if ((SECONDS >= deadline)); then
+      rm -f -- "$errf"
+      ql_warn "$what failed $tries time(s) within ${bound}s (exit code $rc). It printed:"
+      _app_show_output "$out" "$err"
+      return "$rc"
+    fi
+    ql_warn "$what failed (exit code $rc, attempt $tries); trying again for up to $((deadline - SECONDS))s"
+    sleep "${QL_POLL_INTERVAL:-5}"
+  done
+}
+
+# app_occ_retry <seconds> <occ args...>: app_retry for an occ call
+app_occ_retry() {
+  local bound=${1:?usage: app_occ_retry <seconds> <occ args...>}
+  shift
+  app_retry "$bound" "occ $*" app_occ "$@"
 }
 
 # ---- secrets, database ----------------------------------------------------------------------
