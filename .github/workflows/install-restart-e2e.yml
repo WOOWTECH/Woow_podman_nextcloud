@@ -13,7 +13,8 @@
 # occ status are watched throughout. Generated throwaway passwords only (masked); the artifacts hold logs and JSON
 # results (scrubbed), kept 7 days. Markers in the head commit message skip what an earlier run already showed:
 # [skip before], [skip after], [skip negative] and [skip over284] skip those jobs (the before jobs do not depend on
-# this branch's scripts); [negative only] skips the after and over284 jobs and the lifecycle step.
+# this branch's scripts); [negative only] skips the after and over284 jobs and the lifecycle step. A marker counts
+# wherever it stands in the message, prose included: name only the ones meant.
 # See .github/install-restart-e2e/run.sh.
 name: install-restart-e2e
 
