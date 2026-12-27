@@ -348,11 +348,12 @@ app_wait_ready() {
 # it did and always returns 0. APP_BRIDGE_PINNED=1 afterwards when it did set the address.
 #
 # netavark before 1.9 (Ubuntu 24.04 ships 1.4.0) leaves a rootless bridge's MAC address to the kernel, which gives
-# a bridge the lowest address among its ports. A container that joins or leaves the network can so move the bridge
-# - the gateway and the DNS server (aardvark-dns) of every container on it - to another address. When the old
-# address leaves with its container's port, the containers that keep running go on sending to an address nobody
-# answers until their ARP entry for the gateway is resolved again: 20 to 50 s in which the app's name lookups of
-# nextcloud-db and nextcloud-redis time out, it answers no request and occ fails. The kernel keeps an address that was set by hand, so setting the address the bridge
+# a bridge the lowest address among its ports. A container that joins with a lower address, or leaves holding the
+# lowest, so moves the bridge - the gateway and the DNS server (aardvark-dns) of every container on it - to another
+# address, and the containers that keep running go on sending to the old one, which the bridge no longer takes as
+# its own (even while it is still a port's address), until their ARP entry for the gateway is resolved again: 20 to
+# 50 s in which the app's name lookups of nextcloud-db and nextcloud-redis time out, it answers no request and occ
+# fails. The kernel keeps an address that was set by hand, so setting the address the bridge
 # already has (inside the rootless network namespace, where the bridge lives) stops that; netavark 1.9 does the
 # same when it creates a bridge. Scripts call this before they restart a part of the stack, and
 # quadlet/nextcloud-gateway.container runs the same command at every gateway start (a bridge recreated at boot).

@@ -98,8 +98,8 @@ app 連續兩次回應 `status.php` 和 `occ status` 才繼續；必須成功的
 `NEXTCLOUD_OCC_RETRY_S` 秒（180）：還是失敗就帶著 occ 自己的輸出停下來，絕不會悄悄結束。
 任何東西重啟之前，腳本會先把 `nextcloud-network` 這個 bridge 的 MAC 位址固定下來，gateway 的
 unit 每次啟動時也會做一次。netavark 1.9 以前（Ubuntu 24.04 內附 1.4.0）讓核心把 rootless bridge
-的位址設成所有連接埠裡最小的 MAC，所以有容器離開網路時，bridge 可能換成另一個位址；還在執行
-的容器就會有 20 到 50 秒查不到名稱（aardvark-dns 在 bridge 上回應）。
+的位址設成所有連接埠裡最小的 MAC，所以有容器加入或離開網路時，bridge 可能換成另一個位址；還在
+執行的容器就會有 20 到 50 秒查不到名稱（aardvark-dns 在 bridge 上回應）。
 
 | 鍵 | 預設值 | 意義 |
 |---|---|---|

@@ -105,8 +105,8 @@ one that still fails stops the script with occ's own output, never silently. Bef
 restarts, the scripts fix the MAC address of the `nextcloud-network` bridge, and the gateway
 unit does the same at every start. netavark before 1.9 (Ubuntu 24.04 ships 1.4.0) lets the
 kernel give a rootless bridge the lowest MAC address among its ports, so a container that
-leaves the network can move the bridge to another address; the containers that keep running
-then fail their name lookups (aardvark-dns answers on the bridge) for 20 to 50 s.
+joins or leaves the network can move the bridge to another address; the containers that keep
+running then fail their name lookups (aardvark-dns answers on the bridge) for 20 to 50 s.
 
 | Key | Default | Meaning |
 |---|---|---|
