@@ -101,12 +101,23 @@ work. Re-run `scripts/install.sh` after an edit: it restarts only what changed.
 After it restarts a part of the stack, `install.sh` (like `upgrade.sh`, `restore.sh` and
 `backup.sh --cold`) waits until the app answers `status.php` and `occ status` twice in a row,
 and an `occ` call that must succeed is retried for up to `NEXTCLOUD_OCC_RETRY_S` seconds (180):
-one that still fails stops the script with occ's own output, never silently. Before anything
-restarts, the scripts fix the MAC address of the `nextcloud-network` bridge, and the gateway
-unit does the same at every start. netavark before 1.9 (Ubuntu 24.04 ships 1.4.0) lets the
-kernel give a rootless bridge the lowest MAC address among its ports, so a container that
-joins or leaves the network can move the bridge to another address; the containers that keep
-running then fail their name lookups (aardvark-dns answers on the bridge) for 20 to 50 s.
+one that still fails stops the script with occ's own output, never silently. netavark before
+1.9 (Ubuntu 24.04 ships 1.4.0) lets the kernel give a rootless bridge the lowest MAC address
+among its ports, so a container that joins or leaves the network can move the bridge to
+another address; the containers that keep running then fail their name lookups (aardvark-dns
+answers on the bridge) for 20 to 50 s. So the scripts fix the MAC address of the
+`nextcloud-network` bridge before they restart anything, and the gateway unit fixes it when
+it starts, which covers a bridge that a start of the whole stack created (at boot, after
+`backup.sh --cold`) from then on. Not covered:
+
+- At a start of the whole stack, before the gateway starts: office can join after the app
+  with a lower address and move the bridge. The app then answers nothing for 20 to 50 s, once.
+  Usually office joins first (the app waits for PostgreSQL and Redis), and a script that
+  starts the stack waits for the app; at boot nothing waits.
+- The gateway's start fixes the address only after its old port has left. On a bridge that
+  nothing has fixed yet (one that a start without the gateway created, or after a pin that
+  failed with a warning), a restart of the gateway or office by hand can still move it;
+  `scripts/install.sh` fixes the address before it restarts anything.
 
 | Key | Default | Meaning |
 |---|---|---|

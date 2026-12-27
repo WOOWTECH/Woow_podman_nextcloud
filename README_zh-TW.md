@@ -96,10 +96,18 @@ podman secret inspect --showsecret nextcloud-admin-password
 `install.sh`（以及 `upgrade.sh`、`restore.sh`、`backup.sh --cold`）重啟堆疊的一部分之後，會等到
 app 連續兩次回應 `status.php` 和 `occ status` 才繼續；必須成功的 `occ` 呼叫最多重試
 `NEXTCLOUD_OCC_RETRY_S` 秒（180）：還是失敗就帶著 occ 自己的輸出停下來，絕不會悄悄結束。
-任何東西重啟之前，腳本會先把 `nextcloud-network` 這個 bridge 的 MAC 位址固定下來，gateway 的
-unit 每次啟動時也會做一次。netavark 1.9 以前（Ubuntu 24.04 內附 1.4.0）讓核心把 rootless bridge
-的位址設成所有連接埠裡最小的 MAC，所以有容器加入或離開網路時，bridge 可能換成另一個位址；還在
-執行的容器就會有 20 到 50 秒查不到名稱（aardvark-dns 在 bridge 上回應）。
+netavark 1.9 以前（Ubuntu 24.04 內附 1.4.0）讓核心把 rootless bridge 的位址設成所有連接埠裡最小的
+MAC，所以有容器加入或離開網路時，bridge 可能換成另一個位址；還在執行的容器就會有 20 到 50 秒
+查不到名稱（aardvark-dns 在 bridge 上回應）。所以腳本在重啟任何東西之前，會先把
+`nextcloud-network` 這個 bridge 的 MAC 位址固定下來；gateway 的 unit 啟動時也會固定一次，整個
+堆疊一起啟動（開機、`backup.sh --cold` 之後）建立的新 bridge，從那時起也就固定了。沒有涵蓋的情況：
+
+- 整個堆疊一起啟動、gateway 還沒啟動之前：office 如果比 app 晚加入、而且位址比較小，會讓 bridge
+  換位址，app 就會有一次 20 到 50 秒完全沒有回應。通常 office 會先加入（app 要等 PostgreSQL 和
+  Redis），而啟動堆疊的腳本會等 app 回應；開機時則沒有任何東西在等。
+- gateway 啟動時要等它舊的連接埠離開之後才會固定位址。bridge 如果還沒被固定過（例如不含 gateway
+  的啟動建立的，或固定失敗、記錄裡有警告），手動重啟 gateway 或 office 仍然可能讓它換位址；
+  `scripts/install.sh` 會在重啟任何東西之前先固定位址。
 
 | 鍵 | 預設值 | 意義 |
 |---|---|---|
