@@ -5,6 +5,8 @@
 
 ## 未發布
 
+- 設定引擎 2.0.8（與 Woow_cockpit `app-settings/` 逐位元組相同，測試釘選 SHA-256）：設定變更的 `try-restart` 回報成功後，再觀察服務 15 秒；服務在這段時間停止、失敗，或被 systemd 反覆重新啟動（例如新設定讓應用一啟動就結束），也算套用失敗並自動回退（2.0.7 看不到這種情況）。有服務重新啟動的套用因此多花約 15 秒。設定頁「等待重新啟動」的提示不再列出主機上沒有的服務，也不列計時器執行的一次性工作。從 2.0.4 升上來，一併帶入 2.0.5–2.0.7：自訂環境變數名稱也以正規形式比對（受保護的名稱換成不同大小寫或 `__` 數量仍會拒絕，2.0.5）、首次安裝欄位的保護（2.0.6）、secret 還不存在時 `podman secret create` 不加 `--replace`（podman 4.9.3 會拒絕），以及背景套用失敗時把這次改過的 env 鍵改回原值並重新套用、頁面顯示「已回退」（2.0.7）。需要認得引擎 2.0.8 的 Cockpit（`BOUND_REPLAY_ENGINES` 含 2.0.8），請先更新 Cockpit 再更新這個套件。
+
 - `tests/smoke.sh`：Redis 主機檢查也接受 `tcp://nextcloud-redis`。35.0.3 映像的 `config/redis.config.php`（nextcloud/docker 580999b9）會在 `REDIS_HOST` 前加上 `tcp://`，舊的檢查因此判定失敗，讓全新安裝、設定頁套用「線上文件」兩欄（重跑安裝程式）回報結束碼 1，`scripts/upgrade.sh` 也會在煙霧測試失敗後自動回退。其他主機或協定（`tls://`、`unix://`、別的容器）仍判定失敗。新增 `tests/redis-host.sh`（scripts-ci）。
 
 - Settings engine 2.0.4 candidate: refuse settings, actions and retries when systemd state cannot be confirmed, before writing settings or starting a job; pinned by SHA-256.

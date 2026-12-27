@@ -25,8 +25,8 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 # The engine release this package vendors: Woow_cockpit app-settings/VERSIONS. Upgrading the engine = copy
 # woow_app_settings.py and settings-stub.py again and change these lines together.
-ENGINE_VERSION = '2.0.4'
-ENGINE_SHA256 = '496c0dfbe182d2e13b663d3f78d11ef37b161eb131ac05338e9551f75a1d16b5'
+ENGINE_VERSION = '2.0.8'
+ENGINE_SHA256 = 'eedf65b0c7780d705c83f6e82c69f56951fe3caf6cc9ff4de63cdc309004e59f'
 STUB_SHA256 = '5c7bd0a37490c10aa7caccb4b031130f44470ad69c2fc964aa977aef7e020ee7'
 
 MANIFEST = json.loads((REPO / 'config/settings.json').read_text(encoding='utf-8'))
