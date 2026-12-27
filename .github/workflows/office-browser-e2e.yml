@@ -1,12 +1,16 @@
-# .github/workflows/office-browser-e2e.yml: tests/office_browser.py on fresh installs of this branch, on throwaway
+# .github/workflows/office-browser-e2e.yml: tests/office_browser.py on fresh installs of this checkout, on throwaway
 # GitHub-hosted Ubuntu 24.04 runners: rootless Podman 4.9.3 + Quadlet under systemd --user with linger, the public
 # images of quadlet/ by digest (Collabora 26.04.4.2), the app image built from Containerfile. Three fresh installs
 # run the test, restart the stack and run it again. One more fresh install runs the negative cases (saving refused
-# at the gateway, editing refused by richdocuments) and a positive control afterwards. Generated throwaway
-# passwords only (masked); the artifacts hold logs and JSON results (scrubbed), kept 7 days.
-# A push whose head commit message holds [negative cases only] skips the three fresh installs: for harness changes
-# that leave tests/office_browser.py and the install, test and restart phases as they were (no repeat runs).
+# at the gateway, editing refused by richdocuments, the welcome overlay's close actions lost: first its click event,
+# so the test must close it with Escape, then also Escape, so the test must fail) and a positive control afterwards.
+# Generated throwaway passwords only (masked); the artifacts hold logs and JSON results (scrubbed), kept 7 days.
 # See .github/office-browser-e2e/run.sh.
+#
+# A regression test of the maint/image-v1 line: a push that touches the test, the Office or gateway unit, the
+# gateway configuration, the Office configuration script, this workflow or its harness runs it; workflow_dispatch
+# runs it by hand. Until PR #16 is merged, the push trigger names the PR's branch; before the merge it is changed
+# to maint/image-v1 (the paths stay).
 name: office-browser-e2e
 
 on:
@@ -16,6 +20,10 @@ on:
       - '.github/workflows/office-browser-e2e.yml'
       - '.github/office-browser-e2e/**'
       - 'tests/office_browser.py'
+      - 'quadlet/nextcloud-office.container'
+      - 'quadlet/nextcloud-gateway.container'
+      - 'config/gateway.conf'
+      - 'scripts/configure-office.sh'
   workflow_dispatch:
 
 permissions:
@@ -39,11 +47,10 @@ jobs:
           sudo apt-get install -y -q shellcheck
           shellcheck --version | sed -n 2p
           shellcheck -x .github/office-browser-e2e/run.sh
-          python3 -m py_compile tests/office_browser.py
+          python3 -m py_compile tests/office_browser.py .github/office-browser-e2e/page_fault.py
 
   fresh-install:
     name: fresh install ${{ matrix.install }} - test, restart, test
-    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[negative cases only]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -95,7 +102,7 @@ jobs:
           if-no-files-found: warn
 
   negative:
-    name: negative cases - saving refused, editing refused, then a positive control
+    name: negative cases - saving refused, editing refused, welcome overlay not closing, then a positive control
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -133,10 +140,18 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
         timeout-minutes: 15
         run: bash .github/office-browser-e2e/run.sh negative-save 1
-      - name: Negative - a user who is no admin may not edit, the test must fail without an edit
+      - name: Negative - a user who is no admin may not edit, the test must fail at its edit check
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
         timeout-minutes: 15
         run: bash .github/office-browser-e2e/run.sh negative-edit 1
+      - name: Welcome overlay - its click event is lost, the test must close it with Escape and pass
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh welcome escape
+      - name: Welcome overlay - click event and Escape are lost, the test must fail with 'stayed open'
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh welcome stuck
       - name: Positive control - faults removed, the test passes again
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
         timeout-minutes: 10

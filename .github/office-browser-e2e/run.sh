@@ -15,7 +15,10 @@
 #   original <label>        the test as it was at 284266a, for the record (expected to fail; not a gate)
 #   negative-save <label>   the gateway refuses WOPI PutFile: the test must fail at its save check
 #   negative-edit <label>   richdocuments lets only an empty group edit, the test runs as a user who is no
-#                           admin: it must fail without an edit
+#                           admin: it must fail at its edit check, after the document loaded
+#   welcome escape          the welcome overlay's click event is lost (page_fault.py): the test, as a new user who
+#                           sees the overlay, must close it with Escape and pass
+#   welcome stuck           its click event and Escape are both lost: the test must fail at its overlay check
 #   final                   images, unit states, logs, scrub (generated passwords, WOPI tokens), summary
 #
 # Results go to $E2E_WORK/results (uploaded after the scrub). The run's generated throwaway passwords stay in
@@ -139,16 +142,23 @@ container_ids() {
     printf '%s %s\n' "$c" "$(podman inspect --format '{{.Id}}' "$c" 2>/dev/null || echo none)"
   done
 }
-no_containers() { # every container of the stack gone within 180 s (Quadlet runs them with --rm)
-  local deadline=$((SECONDS + 180)) left
+# no_containers: every container of the stack gone within 180 s (Quadlet runs them with --rm). Only the answer of a
+# podman ps that worked counts: when podman ps fails until the end, the check fails.
+no_containers() {
+  local deadline=$((SECONDS + 180)) names left state
   while :; do
-    left=$(podman ps -a --format '{{.Names}}' | grep -xE 'nextcloud-(db|redis|app|office|gateway)' | paste -sd ' ' - || true)
-    if [[ -z $left ]]; then
-      echo 'no container of the stack is left'
-      return 0
+    if names=$(podman ps -a --format '{{.Names}}' 2>&1); then
+      left=$(printf '%s\n' "$names" | grep -xE 'nextcloud-(db|redis|app|office|gateway)' | paste -sd ' ' - || true)
+      if [[ -z $left ]]; then
+        echo 'podman ps -a lists no container of the stack'
+        return 0
+      fi
+      state="still there: $left"
+    else
+      state="podman ps -a failed: $names"
     fi
     if ((SECONDS >= deadline)); then
-      echo "still there after 180 s: $left"
+      echo "after 180 s: $state"
       return 1
     fi
     sleep 2
@@ -187,9 +197,23 @@ pull_pinned() { # pull_pinned <reference by digest> <image ID> <tag>
   podman tag "$2" "$3" || return 1
   printf 'tagged %s\n' "$3"
 }
-edit_groups_is() { # edit_groups_is <value>: richdocuments' edit_groups ('' = not set: everybody may edit)
-  local got
-  got=$(occ config:app:get richdocuments edit_groups 2>/dev/null || true)
+# edit_groups_is <value>: richdocuments' edit_groups ('' = not set: everybody may edit), read from the app's
+# configuration listing. A failing occ, or a listing without the richdocuments configuration, fails the check.
+edit_groups_is() {
+  local json got
+  if ! json=$(occ config:list richdocuments --output=json); then
+    echo 'occ config:list richdocuments failed'
+    return 1
+  fi
+  got=$(python3 -I -c 'import json, sys
+try:
+    listing = json.load(sys.stdin)
+except ValueError:
+    sys.exit("occ config:list did not print JSON")
+config = listing.get("apps", {}).get("richdocuments") if isinstance(listing, dict) else None
+if not isinstance(config, dict) or "wopi_url" not in config:
+    sys.exit("the listing holds no richdocuments configuration")
+print(config.get("edit_groups", ""))' <<<"$json") || return 1
   printf "edit_groups '%s' (want '%s')\n" "$got" "$1"
   [[ $got == "$1" ]]
 }
@@ -200,12 +224,26 @@ viewer_may_not_edit() { # ci-viewer's groups: neither admin nor ci-office-editor
   printf "ci-viewer groups: '%s'\n" "$groups"
   [[ " $groups " != *' admin '* && " $groups " != *' ci-office-editors '* ]]
 }
-viewer_gone() {
-  if occ user:info ci-viewer >/dev/null 2>&1; then
-    echo 'ci-viewer still exists'
+user_gone() { # user_gone <uid>: occ user:list must work, list admin and not list <uid>
+  local json
+  if ! json=$(occ user:list --limit 0 --output=json); then
+    echo 'occ user:list failed'
     return 1
   fi
-  echo 'ci-viewer does not exist'
+  python3 -I -c 'import json, sys
+uid = sys.argv[1]
+try:
+    users = json.load(sys.stdin)
+except ValueError:
+    sys.exit("occ user:list did not print JSON")
+if not isinstance(users, dict) or "admin" not in users:
+    sys.exit("the user listing does not hold admin")
+print(uid, "still exists" if uid in users else "does not exist", f"({len(users)} user(s) listed)")
+sys.exit(1 if uid in users else 0)' "$1" <<<"$json"
+}
+add_user() { # add_user <uid> <display name>: a user with the run's throwaway admin password (the test reads that one)
+  OC_PASS=$(<"$PRIV/admin-password") podman exec -e OC_PASS -u www-data nextcloud-app \
+    php occ user:add --password-from-env --display-name "$2" "$1" >/dev/null
 }
 webdav_roundtrip() { # webdav_roundtrip <user>: PUT and DELETE a small file through the public URL (120 s each)
   python3 -I - "$PUBLIC_URL" "$1" "$PRIV/admin-password" <<'PY'
@@ -245,6 +283,10 @@ undo_edit_fault() { # edit_groups unset, the group and ci-viewer deleted (each s
   occ group:delete ci-office-editors >/dev/null || true
   occ user:delete ci-viewer >/dev/null || true
 }
+remove_welcome_users() { # the users of the welcome cases deleted (each step tolerates "not there")
+  occ user:delete ci-welcome-escape >/dev/null 2>&1 || true
+  occ user:delete ci-welcome-stuck >/dev/null 2>&1 || true
+}
 gateway_conf_is_repo() {
   if cmp -s "$REPO/config/gateway.conf" "$HOME/.config/nextcloud/gateway.conf"; then
     echo 'gateway.conf is the repo copy'
@@ -253,10 +295,20 @@ gateway_conf_is_repo() {
   echo 'gateway.conf differs from the repo copy'
   return 1
 }
-test_steps() { grep -E '^(loaded|welcome overlay|edited|saved): |AssertionError|Error: ' "$1" | tail -n 8 || true; }
+test_steps() { grep -E '^(loaded|welcome overlay|edited|saved|ci-fault): |AssertionError|Error: ' "$1" | tail -n 10 || true; }
+# failed_with <log> <fixed string>: the test's final exception (the last line of its traceback) holds the string.
+# An exception raised after the expected one (in the cleanup, or chained to it) would be the final one instead.
+failed_with() {
+  local last
+  last=$(grep -E '^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception): ' "$1" | tail -n 1 || true)
+  printf 'final exception: %s\n' "${last:-none}"
+  [[ -n $last && $last == *"$2"* ]]
+}
 
 # run_test <log> <test file>: the test's exit code; its output (WOPI tokens redacted) in <log>
 run_test() { "$WORK/pw/bin/python" "$2" 2>&1 | redact >"$1"; }
+# run_faulted <log> <fault>: the same with a fault script in every frame of the test's page (page_fault.py)
+run_faulted() { "$WORK/pw/bin/python" "$HERE/page_fault.py" "$2" "$REPO/tests/office_browser.py" 2>&1 | redact >"$1"; }
 
 new_secret() { # new_secret <file>: a throwaway password of this run (written 0600), masked before any use
   python3 -I - "$1" <<'PY'
@@ -511,7 +563,7 @@ PY
   trap - EXIT
   restore_gateway
   check negative-save 'the test failed' exit_is "$rc" nonzero
-  check negative-save 'at its save check' log_has "$log" 'Office edit did not reach Nextcloud WebDAV'
+  check negative-save 'at its save check' failed_with "$log" 'AssertionError: Office edit did not reach Nextcloud WebDAV'
   check negative-save 'after the edit had reached the document' log_has "$log" "edited: the status bar shows '7 words, 51 characters'"
   check negative-save 'without reporting a saved edit' log_lacks "$log" "$SUCCESS_LINE"
   check negative-save 'the gateway refused PutFile during the run' putfile_refused "$RES/negative-save-$label-gateway.log"
@@ -530,8 +582,7 @@ phase_negative_edit() {
   trap 'say "fault removed on exit: edit_groups unset, the group and ci-viewer deleted"; undo_edit_fault' EXIT
   occ group:add ci-office-editors >/dev/null
   occ config:app:set richdocuments edit_groups --value ci-office-editors >/dev/null
-  OC_PASS=$(<"$PRIV/admin-password") podman exec -e OC_PASS -u www-data nextcloud-app \
-    php occ user:add --password-from-env --display-name 'CI viewer' ci-viewer >/dev/null
+  add_user ci-viewer 'CI viewer'
   check negative-edit 'edit_groups is the empty group' edit_groups_is ci-office-editors
   check negative-edit 'ci-viewer is neither an admin nor in ci-office-editors' viewer_may_not_edit
   check negative-edit 'ci-viewer signs in to WebDAV: upload and delete' webdav_roundtrip ci-viewer
@@ -545,13 +596,55 @@ phase_negative_edit() {
   trap - EXIT
   undo_edit_fault
   check negative-edit 'the test failed' exit_is "$rc" nonzero
-  check negative-edit 'with an assertion of the editor steps' log_has "$log" 'AssertionError'
+  check negative-edit 'after the document had loaded' log_has "$log" "loaded: the status bar shows '4 words, 30 characters'"
+  check negative-edit 'at its edit check (not a load failure)' failed_with "$log" 'AssertionError: Typing did not change the document'
   check negative-edit 'no edit reached the document' log_lacks "$log" 'edited: the status bar shows'
   check negative-edit 'without reporting a saved edit' log_lacks "$log" "$SUCCESS_LINE"
   check negative-edit 'edit_groups is unset again' edit_groups_is ''
-  check negative-edit 'ci-viewer is gone' viewer_gone
+  check negative-edit 'ci-viewer is gone' user_gone ci-viewer
   info negative-edit 'steps' "$(test_steps "$log")"
   gate negative-edit
+}
+
+phase_welcome() {
+  local mode=${1:?welcome needs escape or stuck} user fault log rc
+  case $mode in
+    escape) user=ci-welcome-escape fault=welcome-click-lost ;;
+    stuck) user=ci-welcome-stuck fault=welcome-stuck ;;
+    *) echo "welcome: unknown mode $mode" >&2; exit 2 ;;
+  esac
+  log=$RES/welcome-$mode.log
+  # Collabora shows its welcome overlay to a user who has not closed it yet (kept per user): a new user sees it.
+  say "a new user who has not seen the welcome overlay: $user"
+  # The trap runs outside this function's scope (set -e), so it names no local variable.
+  trap 'say "welcome users removed on exit"; remove_welcome_users' EXIT
+  add_user "$user" "CI welcome $mode"
+  check "welcome-$mode" "$user signs in to WebDAV: upload and delete" webdav_roundtrip "$user"
+  gate "welcome-$mode"
+  say "tests/office_browser.py as $user with the fault $fault"
+  export NEXTCLOUD_TEST_USER=$user
+  if run_faulted "$log" "$fault"; then rc=0; else rc=$?; fi
+  unset NEXTCLOUD_TEST_USER
+  cat "$log"
+  trap - EXIT
+  remove_welcome_users
+  check "welcome-$mode" 'the fault was in the page' log_has "$log" "ci-fault: $fault set for every frame of the page"
+  check "welcome-$mode" 'the overlay showed and its click event was stopped' log_has "$log" 'ci-fault: click event on #welcome-close stopped'
+  if [[ $mode == escape ]]; then
+    check welcome-escape 'the test closed the overlay with Escape' log_has "$log" 'welcome overlay: closed with Escape'
+    check welcome-escape 'tests/office_browser.py exited 0' exit_is "$rc" 0
+    check welcome-escape 'it opened, edited and saved the ODT' log_has "$log" "$SUCCESS_LINE"
+  else
+    check welcome-stuck 'Escape was stopped too' log_has "$log" 'ci-fault: Escape keydown stopped'
+    check welcome-stuck 'the test failed' exit_is "$rc" nonzero
+    check welcome-stuck 'after the document had loaded' log_has "$log" "loaded: the status bar shows '4 words, 30 characters'"
+    check welcome-stuck "at its overlay check: 'stayed open'" failed_with "$log" "AssertionError: Collabora's welcome overlay stayed open"
+    check welcome-stuck 'without typing into the document' log_lacks "$log" 'edited: the status bar shows'
+    check welcome-stuck 'without reporting a saved edit' log_lacks "$log" "$SUCCESS_LINE"
+  fi
+  check "welcome-$mode" "$user is gone" user_gone "$user"
+  info "welcome-$mode" 'steps' "$(test_steps "$log")"
+  gate "welcome-$mode"
 }
 
 phase_final() {
@@ -641,6 +734,7 @@ case $phase in
   original) phase_original "$@" ;;
   negative-save) phase_negative_save "$@" ;;
   negative-edit) phase_negative_edit "$@" ;;
+  welcome) phase_welcome "$@" ;;
   final) phase_final ;;
   *) echo "unknown phase $phase" >&2; exit 2 ;;
 esac

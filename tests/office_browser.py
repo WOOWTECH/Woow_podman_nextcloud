@@ -4,9 +4,11 @@
 Exit 0 only when the typed text reached Nextcloud through Collabora's save (read back over WebDAV).
 Every wait is bounded: Collabora's word count of the document (it shows shortly after the document
 canvas), its first-run welcome overlay (closed when it shows, skipped when it does not), the word count
-after typing (the edit reached the document) and the saved text in WebDAV (the save reached Nextcloud).
+after typing (the edit reached the document) and the saved text in WebDAV (the save reached Nextcloud;
+a read that fails is tried again within that bound).
 """
 import base64
+import http.client
 import io
 import os
 from pathlib import Path
@@ -35,6 +37,10 @@ COUNT_TIMEOUT = 60  # the count shows about 0.5 s after the canvas on a fresh in
 WELCOME_WAIT = 10  # how long the welcome overlay may take to show up; no overlay is fine
 EDIT_TIMEOUT = 30
 SAVE_TIMEOUT = 60
+READ_TIMEOUT = 30  # one WebDAV request
+# A WebDAV request that can work when tried again: an HTTP error, no answer in time (TimeoutError), a refused
+# or dropped connection (ConnectionError, RemoteDisconnected among them) or a broken response (HTTPException).
+RETRYABLE = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)
 
 
 def configured_public_url() -> str:
@@ -60,12 +66,13 @@ class Dav:
         self.url = f"{base}/remote.php/dav/files/{user}/{name}"
         self.token = base64.b64encode(f"{user}:{password}".encode()).decode()
 
-    def request(self, method: str, data: bytes | None = None):
+    def request(self, method: str, data: bytes | None = None, timeout: float | None = None):
         headers = {"Authorization": f"Basic {self.token}", "Content-Type": "application/vnd.oasis.opendocument.text"}
-        return urllib.request.urlopen(urllib.request.Request(self.url, data=data, method=method, headers=headers), timeout=30)
+        request = urllib.request.Request(self.url, data=data, method=method, headers=headers)
+        return urllib.request.urlopen(request, timeout=READ_TIMEOUT if timeout is None else timeout)
 
-    def content_xml(self) -> str:
-        with self.request("GET") as response:
+    def content_xml(self, timeout: float | None = None) -> str:
+        with self.request("GET", timeout=timeout) as response:
             body = response.read()
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             return archive.read("content.xml").decode()
@@ -139,21 +146,27 @@ def close_welcome(page, office_frame) -> str:
 
 
 def wait_for_saved_text(dav: Dav, text: str, timeout: float) -> float:
-    """Seconds until text is in the document Nextcloud serves; AssertionError after timeout."""
-    started, last = time.monotonic(), "the saved document does not contain it"
+    """Seconds until text is in the document Nextcloud serves; AssertionError after timeout.
+    A read that fails is tried again until the bound (RETRYABLE, or a document caught mid-save); each read
+    gets at most the time left (at least 1 s). The failure names what the last read gave."""
+    started = time.monotonic()
+    deadline = started + timeout
     while True:
         time.sleep(2)
         try:
-            if text in dav.content_xml():
-                return time.monotonic() - started
-        except (urllib.error.URLError, zipfile.BadZipFile, KeyError) as error:  # mid-save: try again
-            last = f"{type(error).__name__}: {error}"
-        if time.monotonic() - started >= timeout:
+            found = text in dav.content_xml(timeout=min(READ_TIMEOUT, max(1.0, deadline - time.monotonic())))
+            last = "the saved document does not contain it"
+        except RETRYABLE + (zipfile.BadZipFile, KeyError) as error:
+            found, last = False, f"{type(error).__name__}: {error}"
+        if found:
+            return time.monotonic() - started
+        if time.monotonic() >= deadline:
             raise AssertionError(f"Office edit did not reach Nextcloud WebDAV within {timeout:.0f} s of saving ({last})")
 
 
 def delete_document(dav: Dav, quiet: bool) -> None:
-    """Remove the test document; Collabora can hold its lock (423) for a moment after the browser closed.
+    """Remove the test document. Collabora can hold its lock (423) for a moment after the browser closed, and a
+    request can time out or lose its connection: both are tried again for up to 60 s.
     quiet: the test already failed, so a cleanup error is printed and that failure stays the result."""
     deadline = time.monotonic() + 60
     while True:
@@ -169,8 +182,16 @@ def delete_document(dav: Dav, quiet: bool) -> None:
                 continue
             if not quiet:
                 raise
-            print(f"cleanup: the test document was not deleted (HTTP {error.code})", file=sys.stderr)
-            return
+            failure = f"HTTP {error.code}"
+        except RETRYABLE as error:  # no answer in time, a refused or dropped connection
+            if time.monotonic() < deadline:
+                time.sleep(3)
+                continue
+            if not quiet:
+                raise
+            failure = f"{type(error).__name__}: {error}"
+        print(f"cleanup: the test document was not deleted ({failure})", file=sys.stderr)
+        return
 
 
 def main():
