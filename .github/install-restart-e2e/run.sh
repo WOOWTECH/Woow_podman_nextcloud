@@ -21,9 +21,12 @@
 #   mechanism <count>       single restarts of the gateway or office, with the outage predicted beforehand from the
 #                           app's cached gateway MAC address: is it the address of a port that leaves?
 #   macopt                  does podman 4.9.3 / netavark 1.4.0 take a MAC address in a network definition?
-#   negative                a stale neighbour entry in the app (what a bridge MAC change leaves behind):
+#   negative                a stale (permanent) neighbour entry in the app, what a bridge MAC change leaves behind:
 #                           app_occ_retry with a 5 s bound must fail and print occ's error; the default bound and
 #                           install.sh must ride the stall out
+#   silent                  the same stall started the moment install.sh's wait for the app is over: 284266a exits 1
+#                           without a word (the defect); this checkout with a 5 s bound stops with occ's error, with
+#                           the default bound it retries and finishes
 #   lifecycle               backup.sh, backup.sh --cold, restore.sh --with-html, upgrade.sh of this checkout
 #   final                   state, logs, scrub (generated passwords), samples table
 #
@@ -635,38 +638,70 @@ app_fn() { # app_fn <shell code>: scripts/app.sh of this checkout, sourced, then
   (cd "$REPO" && bash -c 'set -euo pipefail; REPO=$PWD; . scripts/lib/quadlet-lib.sh; . scripts/app.sh; ql_env_load "$ENV_FILE"; eval "$1"' _ "$1")
 }
 stale_gateway() { # what a bridge MAC change leaves in the app: its entry for the bridge address points nowhere
-  in_app ip neigh replace "$GW" lladdr "$STALE_MAC" dev eth0 nud reachable
+  # Permanent, so that an ARP request from the bridge (which carries the real address) cannot heal it early: in run
+  # 52176430902 a reachable entry like this was overridden after 3.3 s. heal_gateway removes it.
+  in_app ip neigh replace "$GW" lladdr "$STALE_MAC" dev eth0 nud permanent
   in_app ip -4 neigh show "$GW"
+}
+heal_gateway() { # the entry goes; the next packet resolves the bridge address again
+  in_app ip neigh del "$GW" dev eth0 2>/dev/null || true
+  printf '%s healed: ' "$(stamp)"
+  in_app ip -4 neigh show "$GW" | tr '\n' ' '
+  echo
+}
+heal_after() { # heal_after <seconds> <log>: heal_gateway in the background; HEAL_PID
+  (
+    sleep "$1"
+    heal_gateway >>"$2" 2>&1
+  ) &
+  HEAL_PID=$!
 }
 
 phase_negative() {
-  local dir=$RES/negative rc t_mon t_start
+  local dir=$RES/negative rc t_mon t_start started
   mkdir -p "$dir"
   facts "$dir" before
+  [[ -n $APP_PID && -n $GW ]] || { check negative 'the app and the bridge address are known' false; gate negative; }
+  trap 'heal_gateway >>"$RES/negative/heal.log" 2>&1 || true' EXIT
   t_mon=$(stamp)
   start_monitors "$dir"
   t_start=$(stamp)
-  say 'negative 1: stale neighbour entry; app_occ_retry with a 5 s bound must fail and print what occ printed'
+  say 'negative 1: the app cannot reach the bridge address; app_occ_retry with a 5 s bound must fail and print what occ printed'
   stale_gateway | tee "$dir/stale-1.txt" || true
+  started=$SECONDS
   if app_fn 'app_occ_retry 5 background:cron >/dev/null' >"$dir/short.out" 2>"$dir/short.err"; then rc=0; else rc=$?; fi
+  echo "app_occ_retry 5 returned $rc after $((SECONDS - started)) s" | tee -a "$dir/short.err.info"
+  heal_gateway | tee -a "$dir/heal.log"
   cat "$dir/short.err"
   check negative 'app_occ_retry 5 fails during the stall' exit_is "$rc" nonzero
   check negative 'it says which occ call failed' log_has "$dir/short.err" 'WARNING: occ background:cron failed'
-  check negative "it shows occ's own error (printed on occ's standard output)" log_has "$dir/short.err" \
+  check negative "it shows occ's own error (occ prints it on its standard output)" log_has "$dir/short.err" \
     'unhandled exception|name resolution|could not translate|Failed to connect|SQLSTATE'
-  say 'negative 2: stale again; the default bound rides it out'
+  check negative 'nothing reached the caller on standard output (it was sent to /dev/null in install.sh)' bash -c \
+    "wc -c <'$dir/short.out'; test ! -s '$dir/short.out'"
+  sleep 20
+  say 'negative 2: the same for 45 s; app_occ_retry with the default bound rides it out'
   stale_gateway | tee "$dir/stale-2.txt" || true
+  heal_after 45 "$dir/heal.log"
+  started=$SECONDS
   # shellcheck disable=SC2016 # expanded by app_fn's shell
   if app_fn 'app_occ_retry "$OCC_RETRY_S" background:cron >/dev/null' >"$dir/default.out" 2>"$dir/default.err"; then rc=0; else rc=$?; fi
+  echo "app_occ_retry (default bound) returned $rc after $((SECONDS - started)) s" | tee -a "$dir/default.err.info"
+  wait "$HEAL_PID" || true
   cat "$dir/default.err"
-  check negative 'app_occ_retry (default bound) succeeds after the stall' exit_is "$rc" 0
-  check negative 'it retried' log_has "$dir/default.err" 'succeeded at attempt [0-9]+'
-  say 'negative 3: stale again; install.sh of this checkout (nothing to restart) waits and finishes'
+  check negative 'app_occ_retry (default bound) succeeds once the stall is over' exit_is "$rc" 0
+  check negative 'it retried through the 45 s stall' log_has "$dir/default.err" 'succeeded at attempt ([2-9]|[1-9][0-9])'
+  sleep 20
+  say 'negative 3: the same for 60 s; install.sh of this checkout (nothing to restart) waits and finishes'
   stale_gateway | tee "$dir/stale-3.txt" || true
+  heal_after 60 "$dir/heal.log"
+  started=$SECONDS
   if (cd "$REPO" && scripts/install.sh) >"$dir/install.log" 2>&1; then rc=0; else rc=$?; fi
+  echo "install.sh returned $rc after $((SECONDS - started)) s" | tee -a "$dir/install.info"
+  wait "$HEAL_PID" || true
   tail -n 25 "$dir/install.log"
-  check negative 'install.sh exited 0 through the stall' exit_is "$rc" 0
-  check negative 'it waited for the app' log_has "$dir/install.log" 'waiting for the app to answer|succeeded at attempt'
+  check negative 'install.sh exited 0 through the 60 s stall' exit_is "$rc" 0
+  check negative 'it waited for the app' log_has "$dir/install.log" 'waiting for the app to answer'
   sleep 20
   stop_monitors "$dir"
   collect_logs "$dir" "$t_mon"
@@ -674,6 +709,92 @@ phase_negative() {
     t_step_end="$(stamp)" t_monitor_end="$(stamp)"
   info negative 'measured' "$(nw analyze "$dir" 2>&1 || true)"
   gate negative
+}
+
+inject_after_line() { # inject_after_line <log> <regex> <timeout s> <record>: stale_gateway as soon as the line appears
+  local deadline=$((SECONDS + $3))
+  while ((SECONDS < deadline)); do
+    if grep -qE -- "$2" "$1" 2>/dev/null; then
+      {
+        printf '%s line seen: ' "$(stamp)"
+        grep -E -- "$2" "$1" | head -n 1
+        stale_gateway
+        printf '%s stale entry set\n' "$(stamp)"
+      } >>"$4" 2>&1
+      return 0
+    fi
+    sleep 0.02
+  done
+  echo "line not seen within $3 s: $2" >>"$4"
+  return 1
+}
+silent_case() { # silent_case <name> <tree> <line regex> <heal after s|exit> [VAR=value...]
+  # install.sh of <tree>; the moment it logs <line> (its wait for the app is over), the app loses the bridge
+  # address, as after a bridge MAC change. The stall lasts until install.sh exits, or <heal after> seconds.
+  # Up to 3 attempts: an occ call that resolved its names before the stall began does not see it.
+  local name=$1 tree=$2 re=$3 heal=$4 dir=$RES/negative/$1 n log rc pid hit
+  shift 4
+  mkdir -p "$dir"
+  for n in 1 2 3; do
+    log=$dir/install-$n.log
+    (cd "$tree" && env "$@" scripts/install.sh) >"$log" 2>&1 &
+    pid=$!
+    HEAL_PID=''
+    if inject_after_line "$log" "$re" 900 "$dir/inject-$n.txt" && [[ $heal != exit ]]; then
+      heal_after "$heal" "$dir/inject-$n.txt"
+    fi
+    if wait "$pid"; then rc=0; else rc=$?; fi
+    [[ -z $HEAL_PID ]] || wait "$HEAL_PID" || true
+    heal_gateway >>"$dir/inject-$n.txt" 2>&1
+    hit=0
+    grep -qE 'failed \(exit code|: ERROR: ' "$log" && hit=1
+    ((rc == 0)) || hit=1
+    echo "attempt $n: exit code $rc, stall seen by install.sh: $hit" | tee -a "$dir/attempts.txt"
+    SILENT_RC=$rc SILENT_LOG=$log
+    ((hit == 0)) || break
+    settle "$dir/settle-$n.log" || true
+  done
+}
+last_line_is() { # last_line_is <log> <regex>
+  printf 'last line: %s\n' "$(tail -n 1 "$1")"
+  tail -n 1 "$1" | grep -qE -- "$2"
+}
+lacks_line() { # lacks_line <log> <regex>
+  if grep -E -- "$2" "$1"; then return 1; fi
+  printf 'no line matches %s\n' "$2"
+}
+
+phase_silent() {
+  local dir=$RES/negative
+  mkdir -p "$dir"
+  facts "$dir" silent-before
+  [[ -n $APP_PID && -n $GW ]] || { check silent 'the app and the bridge address are known' false; gate silent; }
+  trap 'heal_gateway >>"$RES/negative/heal.log" 2>&1 || true' EXIT
+  say 'silent A: 284266a install.sh; the app loses the bridge address right after its single status.php check'
+  silent_case silent-a-284266a "$T284" 'install.sh: status\.php: version' exit
+  tail -n 5 "$SILENT_LOG"
+  if [[ $SILENT_RC == 0 ]]; then
+    info silent '284266a: not reproduced (in 3 attempts the occ call resolved its names before the stall began)' \
+      "$(cat "$RES/negative/silent-a-284266a/attempts.txt")"
+  else
+    check silent '284266a: install.sh exits non-zero during the stall' exit_is "$SILENT_RC" nonzero
+    check silent '284266a: ... and says nothing about it (the defect)' lacks_line "$SILENT_LOG" ': ERROR: |WARNING: occ'
+    check silent '284266a: its last line is the status.php check' last_line_is "$SILENT_LOG" 'status\.php: version'
+  fi
+  settle "$dir/settle-a.log" || true
+  say 'silent C: this checkout with NEXTCLOUD_OCC_RETRY_S=5; the same stall right after its wait for the app'
+  silent_case silent-c-bound5 "$REPO" 'install.sh: status\.php: .*occ status runs' exit NEXTCLOUD_OCC_RETRY_S=5
+  tail -n 25 "$SILENT_LOG"
+  check silent 'this checkout, 5 s bound: install.sh exits non-zero during the stall' exit_is "$SILENT_RC" nonzero
+  check silent '... and says which occ call failed' log_has "$SILENT_LOG" 'ERROR: occ background:cron failed \(what it printed is above\)'
+  check silent "... and shows occ's own error" log_has "$SILENT_LOG" 'unhandled exception|name resolution|could not translate|Failed to connect|SQLSTATE'
+  settle "$dir/settle-c.log" || true
+  say 'silent B: this checkout, default bound; the same stall for 45 s right after its wait for the app'
+  silent_case silent-b-default "$REPO" 'install.sh: status\.php: .*occ status runs' 45
+  tail -n 25 "$SILENT_LOG"
+  check silent 'this checkout: install.sh exits 0 through the 45 s stall' exit_is "$SILENT_RC" 0
+  check silent '... after retrying the occ call' log_has "$SILENT_LOG" 'occ background:cron succeeded at attempt ([2-9]|[1-9][0-9])'
+  gate silent
 }
 
 lifecycle_step() { # lifecycle_step <name> <command...>
@@ -793,6 +914,7 @@ case $phase in
   mechanism) phase_mechanism "$@" ;;
   macopt) phase_macopt ;;
   negative) phase_negative ;;
+  silent) phase_silent ;;
   lifecycle) phase_lifecycle ;;
   final) phase_final ;;
   *) echo "unknown phase $phase" >&2; exit 2 ;;
