@@ -207,6 +207,21 @@ viewer_gone() {
   fi
   echo 'ci-viewer does not exist'
 }
+webdav_roundtrip() { # webdav_roundtrip <user>: PUT and DELETE a small file through the public URL (120 s each)
+  python3 -I - "$PUBLIC_URL" "$1" "$PRIV/admin-password" <<'PY'
+import base64, sys, time, urllib.request, uuid
+base, user, password_file = sys.argv[1:4]
+with open(password_file) as handle:
+    password = handle.read().strip()
+auth = 'Basic ' + base64.b64encode(f'{user}:{password}'.encode()).decode()
+url = f'{base}/remote.php/dav/files/{user}/ci-roundtrip-{uuid.uuid4().hex[:8]}.txt'
+for method, data in (('PUT', b'roundtrip'), ('DELETE', None)):
+    started = time.monotonic()
+    request = urllib.request.Request(url, data=data, method=method, headers={'Authorization': auth})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        print(f'{method} as {user}: HTTP {response.status} in {time.monotonic() - started:.1f} s')
+PY
+}
 fault_refuses_post() { # the fault location refuses a POST on a WOPI contents path with nginx's own 403
   local out code
   out=$(curl -s -m 10 -X POST -w '\n%{http_code}' "$LOCAL_URL/index.php/apps/richdocuments/wopi/files/1_ci-precheck/contents" || true)
@@ -220,6 +235,15 @@ putfile_refused() { # putfile_refused <gateway log>: the gateway answered 403 to
   printf '%s PutFile request(s) refused with 403\n' "$n"
   grep -E '"POST [^"]*/apps/richdocuments/wopi/files/[^/" ]+/contents[^"]*" 403 ' "$1" | grep -v 'ci-precheck' | head -n 3 || true
   ((n > 0))
+}
+restore_gateway() { # the repo gateway.conf again, the gateway restarted
+  install -m 644 "$REPO/config/gateway.conf" "$HOME/.config/nextcloud/gateway.conf"
+  systemctl --user restart nextcloud-gateway.service
+}
+undo_edit_fault() { # edit_groups unset, the group and ci-viewer deleted (each step tolerates "not there")
+  occ config:app:delete richdocuments edit_groups >/dev/null || true
+  occ group:delete ci-office-editors >/dev/null || true
+  occ user:delete ci-viewer >/dev/null || true
 }
 gateway_conf_is_repo() {
   if cmp -s "$REPO/config/gateway.conf" "$HOME/.config/nextcloud/gateway.conf"; then
@@ -468,19 +492,24 @@ with open(path, 'w') as out:
     out.write(text.replace(anchor, fault + anchor))
 print('fault location added before "location /"')
 PY
+  # An abort below (a failed gate, an error) must not leave the fault in place for the cases after this one.
+  trap 'say "fault removed on exit: the repo gateway.conf again"; restore_gateway' EXIT
   systemctl --user restart nextcloud-gateway.service
   check negative-save 'the gateway answers again with the fault in place' wait_http "$LOCAL_URL/status.php" 200 180
   check negative-save 'the fault refuses a POST on a WOPI contents path' fault_refuses_post
   # No GET probe: a WOPI request without a token answers slowly with 500. That GetFile still passes is shown by
   # the test itself below (the document loads and the edit reaches it).
+  # Run 52163993632: the first WebDAV upload after the gateway restart took about 30 s once (the test's own
+  # 30 s limit). A round trip with a longer limit first, so the case below starts on a settled stack.
+  check negative-save 'a WebDAV upload and delete work through the faulted gateway' webdav_roundtrip admin
   gate negative-save
   say "tests/office_browser.py with saving refused ($label): it must fail at its save check"
   if run_test "$log" "$REPO/tests/office_browser.py"; then rc=0; else rc=$?; fi
   cat "$log"
   podman logs nextcloud-gateway 2>&1 | redact >"$RES/negative-save-$label-gateway.log" || true
   say 'fault removed: the repo gateway.conf again'
-  install -m 644 "$REPO/config/gateway.conf" "$conf"
-  systemctl --user restart nextcloud-gateway.service
+  trap - EXIT
+  restore_gateway
   check negative-save 'the test failed' exit_is "$rc" nonzero
   check negative-save 'at its save check' log_has "$log" 'Office edit did not reach Nextcloud WebDAV'
   check negative-save 'after the edit had reached the document' log_has "$log" "edited: the status bar shows '7 words, 51 characters'"
@@ -498,12 +527,14 @@ phase_negative_edit() {
   say 'fault: richdocuments lets only the empty group ci-office-editors edit; the test runs as ci-viewer, no admin'
   # richdocuments always lets admins edit (edit_groups does not apply to them), so this case needs another user. The
   # test reads its password from the admin secret: ci-viewer gets that same throwaway password (masked at generation).
+  trap 'say "fault removed on exit: edit_groups unset, the group and ci-viewer deleted"; undo_edit_fault' EXIT
   occ group:add ci-office-editors >/dev/null
   occ config:app:set richdocuments edit_groups --value ci-office-editors >/dev/null
   OC_PASS=$(<"$PRIV/admin-password") podman exec -e OC_PASS -u www-data nextcloud-app \
     php occ user:add --password-from-env --display-name 'CI viewer' ci-viewer >/dev/null
   check negative-edit 'edit_groups is the empty group' edit_groups_is ci-office-editors
   check negative-edit 'ci-viewer is neither an admin nor in ci-office-editors' viewer_may_not_edit
+  check negative-edit 'ci-viewer signs in to WebDAV: upload and delete' webdav_roundtrip ci-viewer
   gate negative-edit
   say "tests/office_browser.py as ci-viewer with editing refused ($label): it must fail without an edit"
   export NEXTCLOUD_TEST_USER=ci-viewer
@@ -511,9 +542,8 @@ phase_negative_edit() {
   unset NEXTCLOUD_TEST_USER
   cat "$log"
   say 'fault removed: edit_groups unset, the group and ci-viewer deleted'
-  occ config:app:delete richdocuments edit_groups >/dev/null
-  occ group:delete ci-office-editors >/dev/null
-  occ user:delete ci-viewer >/dev/null
+  trap - EXIT
+  undo_edit_fault
   check negative-edit 'the test failed' exit_is "$rc" nonzero
   check negative-edit 'with an assertion of the editor steps' log_has "$log" 'AssertionError'
   check negative-edit 'no edit reached the document' log_lacks "$log" 'edited: the status bar shows'

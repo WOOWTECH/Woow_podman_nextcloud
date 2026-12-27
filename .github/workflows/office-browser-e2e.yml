@@ -4,6 +4,8 @@
 # run the test, restart the stack and run it again. One more fresh install runs the negative cases (saving refused
 # at the gateway, editing refused by richdocuments) and a positive control afterwards. Generated throwaway
 # passwords only (masked); the artifacts hold logs and JSON results (scrubbed), kept 7 days.
+# A push whose head commit message holds [negative cases only] skips the three fresh installs: for harness changes
+# that leave tests/office_browser.py and the install, test and restart phases as they were (no repeat runs).
 # See .github/office-browser-e2e/run.sh.
 name: office-browser-e2e
 
@@ -41,6 +43,7 @@ jobs:
 
   fresh-install:
     name: fresh install ${{ matrix.install }} - test, restart, test
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[negative cases only]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -112,9 +115,11 @@ jobs:
         timeout-minutes: 30
         run: bash .github/office-browser-e2e/run.sh images
       - name: Fresh install (scripts/install.sh)
+        id: install
         timeout-minutes: 45
         run: bash .github/office-browser-e2e/run.sh install
       - name: Playwright (hash-pinned) and Chromium
+        id: playwright
         timeout-minutes: 15
         run: bash .github/office-browser-e2e/run.sh playwright
       - name: The test as of 284266a, for the record (expected to fail; not a gate)
@@ -123,13 +128,17 @@ jobs:
       - name: tests/office_browser.py on the fresh install
         timeout-minutes: 10
         run: bash .github/office-browser-e2e/run.sh office fresh-negative-job
+      # The cases run whenever the install did, so one run shows each of them; the job fails if any step failed.
       - name: Negative - the gateway refuses WOPI PutFile, the test must fail at its save check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
         timeout-minutes: 15
         run: bash .github/office-browser-e2e/run.sh negative-save 1
-      - name: Negative - only an empty group may edit, the test must fail without an edit
+      - name: Negative - a user who is no admin may not edit, the test must fail without an edit
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
         timeout-minutes: 15
         run: bash .github/office-browser-e2e/run.sh negative-edit 1
       - name: Positive control - faults removed, the test passes again
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
         timeout-minutes: 10
         run: bash .github/office-browser-e2e/run.sh office after-negatives
       - name: Collect, scrub and summarize
