@@ -366,8 +366,9 @@ class NextcloudSettings(PackageCase):
                 ('php_memory_limit', '4G', 'not-an-option'),
                 ('php_upload_limit', '512', 'pattern'), ('php_upload_limit', '0M', 'pattern'),
                 ('php_upload_limit', '512MB', 'pattern'), ('php_upload_limit', '', 'required'),
-                ('default_phone_region', 'tw', 'pattern'), ('default_phone_region', 'TWN', 'too-long'),
-                ('default_phone_region', 'T1', 'pattern'),
+                ('default_phone_region', 'TWN', 'too-long'), ('default_phone_region', 'T1', 'pattern'),
+                ('default_phone_region', 'T', 'pattern'), ('default_phone_region', 'ÄB', 'pattern'),
+                ('default_phone_region', 'ＴＷ', 'pattern'), ('default_phone_region', 'T-', 'pattern'),
                 ('office_origin', 'https://cloud.example.com/', 'pattern'),
                 ('office_origin', 'https://cloud.example.com/office', 'pattern'),
                 ('office_origin', 'ftp://cloud.example.com', 'pattern'), ('office_origin', '', 'required'),
@@ -529,8 +530,25 @@ esac
         self.assertEqual((code, calls[-1], value), (0, '/var/www/html/occ config:system:set default_phone_region '
                                                        '--value=JP', 'JP'), out)
 
+    def test_lower_case_is_written_in_capitals(self):
+        # As the PaaS service settings (region_code): tw is TW. The page stores what was typed; this hook writes capitals.
+        sets = '/var/www/html/occ config:system:set default_phone_region --value='
+        for region, want in (('tw', 'TW'), ('jP', 'JP'), ('Us', 'US')):
+            with self.subTest(region=region):
+                code, out, calls, value = self.run_hook(region, stored='DE')
+                self.assertEqual((code, calls[-1], value), (0, sets + want, want), out)
+        code, out, calls, value = self.run_hook('tw', stored='TW')
+        self.assertEqual((code, len(calls), value), (0, 1, 'TW'), out)
+
+    def test_the_page_takes_the_paas_region_codes(self):
+        field = next(f for f in validated()['fields'] if f['key'] == 'default_phone_region')
+        for value in ('TW', 'tw', 'jP', '', ' us '):
+            with self.subTest(value=value):
+                self.assertEqual(engine.normalize(field, value, reserved=frozenset(), outside=frozenset()),
+                                 value.strip())
+
     def test_empty_or_invalid_values_change_nothing(self):
-        for region in (None, '', 'tw', 'TWN', 'T', '1A', 'T W', 'TW;', 'ÄB', '$(id)'):
+        for region in (None, '', 'TWN', 'twn', 'T', 't', '1A', 'T W', 'TW;', 'ÄB', 'äb', 'ＴＷ', '$(id)'):
             with self.subTest(region=region):
                 code, out, calls, value = self.run_hook(region, stored='US')
                 self.assertEqual((code, calls, value), (0, [], 'US'), out)

@@ -49,10 +49,10 @@
     {
       "key": "default_phone_region",
       "label": "預設電話地區",
-      "description": "ISO 3166-1 國碼（兩個大寫字母，例如 TW、JP、US），用來判讀沒有國際冠碼的電話號碼。儲存後會重新啟動 Nextcloud，啟動時寫入 Nextcloud 設定（config.php 的 default_phone_region）。留空則不由這裡管理，保留 Nextcloud 原本的設定。",
+      "description": "ISO 3166-1 國碼（兩個英文字母，例如 TW、JP、US；小寫會在啟動時轉成大寫），用來判讀沒有國際冠碼的電話號碼。儲存後會重新啟動 Nextcloud，啟動時寫入 Nextcloud 設定（config.php 的 default_phone_region）。留空則不由這裡管理，保留 Nextcloud 原本的設定。",
       "type": "text",
       "maxlength": 2,
-      "pattern": "[A-Z]{2}",
+      "pattern": "[A-Za-z]{2}",
       "placeholder": "例如 TW",
       "apply": "runtime",
       "env": "WOOW_DEFAULT_PHONE_REGION",
