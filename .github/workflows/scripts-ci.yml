@@ -9,8 +9,9 @@
 # tests/version-check.sh drives app_image_version/app_pg_major_image (scripts/app.sh), the
 # pre-flight image-version readers, against the same podman double.
 #
-# tests/restart-wait.sh drives app_occ_retry and app_wait_ready (scripts/app.sh) against
-# podman and curl doubles of its own and checks where the scripts use the helpers.
+# tests/restart-wait.sh drives app_occ_retry, app_wait_ready and app_pin_bridge_mac
+# (scripts/app.sh) against podman, curl and ip doubles of its own, runs the gateway unit's
+# ExecStartPre against them and checks where the scripts use the helpers.
 name: scripts-ci
 
 on:
@@ -42,7 +43,7 @@ jobs:
       - name: Legacy version-check pre-flight (pipefail-safety, not-cached-locally)
         run: tests/version-check.sh
 
-      - name: Restarts - occ retried with its output shown, the app waited for
+      - name: Restarts - occ retried with its output shown, the app waited for, the bridge MAC fixed
         run: tests/restart-wait.sh
 
       - name: Office gateway refuses Collabora's admin console (tests/test_office_gateway.py)

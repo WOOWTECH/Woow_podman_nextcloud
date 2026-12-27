@@ -54,6 +54,7 @@ finish() {
   local rc=$?
   if ((stopped)); then
     systemctl --user start "$TARGET" || ql_warn "could not start $TARGET again"
+    app_pin_bridge_mac
     app_wait_ready 900 || ql_warn "Nextcloud did not come back; check it before leaving"
     stopped=0
   fi
@@ -103,6 +104,8 @@ if ((cold)); then
   ql_backup_dir "$postgres_dir" "$dest/postgres-dir.tgz" >/dev/null
   systemctl --user start "$TARGET"
   stopped=0
+  # a new bridge: fix its MAC address (app_pin_bridge_mac), then wait until the app answers
+  app_pin_bridge_mac
   app_wait_ready 900 || ql_warn "Nextcloud did not come back within 900s"
 fi
 

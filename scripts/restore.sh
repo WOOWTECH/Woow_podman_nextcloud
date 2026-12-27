@@ -51,6 +51,8 @@ data_dir=$(app_dir HOST_DATA_DIR)
 app_confirm "restore replaces the Nextcloud database and configuration with $src"
 
 ts=$(date +%Y%m%d-%H%M%S)
+# The app leaving and joining the bridge must not move the bridge's MAC address (app_pin_bridge_mac).
+app_pin_bridge_mac
 ql_info "stopping the cron timer and the app (PostgreSQL keeps running)"
 systemctl --user stop nextcloud-cron.timer nextcloud-app.service
 systemctl --user start nextcloud-db.service

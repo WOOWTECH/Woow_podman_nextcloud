@@ -94,6 +94,8 @@ fi
 # around it would not help).
 app_occ maintenance:mode --on >/dev/null 2>&1 || ql_warn "could not switch maintenance mode on before the restart; the entrypoint does it too"
 mapfile -t units < <(app_units)
+# The app leaving and joining the bridge must not move the bridge's MAC address (app_pin_bridge_mac).
+app_pin_bridge_mac
 systemctl --user restart nextcloud-app.service || ok=0
 if ((ok)); then
   ql_info "waiting for the entrypoint to rsync $tgt and run occ upgrade (up to 30 min)"
@@ -139,6 +141,7 @@ if ((version_change)); then
 fi
 ql_apply_units "$APP" "${units[@]}"
 app_env_record
+app_pin_bridge_mac # the stack was stopped: its bridge is a new one
 app_wait_ready 900 || ql_die "the rolled-back Nextcloud did not come back"
 app_occ_retry "$OCC_RETRY_S" maintenance:mode --off >/dev/null || ql_warn "could not leave maintenance mode (what occ printed is above)"
 "$REPO/tests/smoke.sh" --timeout 900 || ql_die "the rolled-back stack failed its smoke test"

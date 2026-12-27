@@ -15,9 +15,9 @@
 #
 # Once Nextcloud is up, it ensures cron background jobs, pgvector, missing indices and
 # Collabora Office are configured. These steps are safe to repeat after an interrupted run.
-# After a restart it waits until the app answers again (status.php and occ status), and an
-# occ call that still fails after NEXTCLOUD_OCC_RETRY_S seconds (180) stops it with occ's own
-# output.
+# Before it restarts anything it fixes the MAC address of the stack's bridge (scripts/app.sh,
+# app_pin_bridge_mac); after a restart it waits until the app answers again, and an occ call
+# that still fails after NEXTCLOUD_OCC_RETRY_S seconds (180) stops it with occ's own output.
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -128,6 +128,10 @@ if ((no_start)); then
   ql_info "installed; not started (--no-start). Start with: systemctl --user start $TARGET"
   exit 0
 fi
+# A container that joins or leaves nextcloud-network can move the bridge to another MAC address,
+# and the app then answers nothing for up to a minute (app_pin_bridge_mac): fix the address
+# before anything restarts.
+app_pin_bridge_mac
 # Podman reset can remove the bridge while its generated systemd unit still says active.
 # Recreate it before starting containers, using the installed Quadlet source.
 if systemctl --user is-active --quiet nextcloud-network.service && ! podman network exists nextcloud-network; then
@@ -136,6 +140,7 @@ if systemctl --user is-active --quiet nextcloud-network.service && ! podman netw
 fi
 ql_apply_units "$APP" "${units[@]}"
 app_env_record
+((APP_BRIDGE_PINNED)) || app_pin_bridge_mac # a bridge this start created
 
 # ---- 7. configure Nextcloud after it is ready. These operations are idempotent, so a
 # failed first run can be resumed without leaving cron or vector unconfigured. After a

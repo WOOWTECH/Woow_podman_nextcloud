@@ -26,6 +26,7 @@ SECRET_ADMIN=nextcloud-admin-password
 SECRET_OFFICE=nextcloud-office-password
 OFFICE_CONTAINER=nextcloud-office
 GATEWAY_CONTAINER=nextcloud-gateway
+NETWORK=nextcloud-network
 # Seconds an occ call that must succeed keeps trying (app_occ_retry): right after a restart the app can fail
 # its name lookups of nextcloud-db and nextcloud-redis for 20 to 50 s, and one call can hang in them about as
 # long. NEXTCLOUD_OCC_RETRY_S in the environment overrides it.
@@ -341,6 +342,42 @@ app_wait_ready() {
     fi
     sleep "${QL_POLL_INTERVAL:-5}"
   done
+}
+
+# app_pin_bridge_mac: keep the bridge of nextcloud-network on the MAC address it has now. Best effort: it logs what
+# it did and always returns 0. APP_BRIDGE_PINNED=1 afterwards when it did set the address.
+#
+# netavark before 1.9 (Ubuntu 24.04 ships 1.4.0) leaves a rootless bridge's MAC address to the kernel, which gives
+# a bridge the lowest address among its ports. A container that joins or leaves the network can so move the bridge
+# - the gateway and the DNS server (aardvark-dns) of every container on it - to another address. When the old
+# address leaves with its container's port, the containers that keep running go on sending to an address nobody
+# answers until their ARP entry for the gateway is resolved again: 20 to 50 s in which the app's name lookups of
+# nextcloud-db and nextcloud-redis time out, it answers no request and occ fails. The kernel keeps an address that was set by hand, so setting the address the bridge
+# already has (inside the rootless network namespace, where the bridge lives) stops that; netavark 1.9 does the
+# same when it creates a bridge. Scripts call this before they restart a part of the stack, and
+# quadlet/nextcloud-gateway.container runs the same command at every gateway start (a bridge recreated at boot).
+# Only while a container is attached: otherwise `podman unshare --rootless-netns` would create the namespace.
+# shellcheck disable=SC2016 # expanded by the sh that runs it
+APP_PIN_MAC_SH='set -- "$1" $(ip -br link show dev "$1") && [ -n "${4:-}" ] && ip link set dev "$1" address "$4" && echo "bridge $1 keeps the MAC address $4"'
+APP_BRIDGE_PINNED=0
+app_pin_bridge_mac() {
+  local br attached out
+  [[ ${QL_DRY_RUN:-0} != 1 ]] || return 0
+  podman network exists "$NETWORK" 2>/dev/null || return 0
+  attached=$(podman ps -q --filter "network=$NETWORK" 2>/dev/null) || attached=''
+  [[ -n $attached ]] || return 0
+  br=$(podman network inspect --format '{{.NetworkInterface}}' "$NETWORK" 2>/dev/null) || br=''
+  if [[ ! $br =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$ ]]; then
+    ql_warn "cannot read the bridge name of $NETWORK ('$br'); its MAC address stays with the kernel"
+    return 0
+  fi
+  if out=$(podman unshare --rootless-netns /bin/sh -c "$APP_PIN_MAC_SH" pin-bridge-mac "$br" 2>&1); then
+    APP_BRIDGE_PINNED=1
+    ql_info "$NETWORK: $out (netavark < 1.9 would let it change when a container joins or leaves)"
+  else
+    ql_warn "could not fix the MAC address of bridge $br ($NETWORK): ${out:-no output}. A restart can stall the app for up to a minute"
+  fi
+  return 0
 }
 
 # ---- secrets, database ----------------------------------------------------------------------

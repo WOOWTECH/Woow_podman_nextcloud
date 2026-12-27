@@ -5,7 +5,10 @@
 #                               when it still fails, what occ printed is shown - its standard
 #                               output too, where occ reports an unhandled exception
 #   app_wait_ready              after a restart, status.php and occ status on two checks in a row
-# and the places that use them (install.sh, configure-office.sh, the other scripts).
+#   app_pin_bridge_mac          the bridge keeps its MAC address (netavark < 1.9 lets it move when
+#                               a container joins or leaves, and the app's name lookups stall)
+# and the places that use them (install.sh, configure-office.sh, the other scripts, the gateway
+# unit's ExecStartPre).
 #
 # podman, curl and ip are doubles written into each test's own bin directory, first on PATH:
 # nothing here reaches a real container, network namespace or user manager.
@@ -209,6 +212,99 @@ t_wait_ready_times_out_with_what_occ_printed() {
   ((SECONDS - started <= 5)) || die_t "the 1 s timeout took $((SECONDS - started)) s"
 }
 
+# ---- app_pin_bridge_mac -------------------------------------------------------------------------
+t_pin_does_nothing_without_the_network() {
+  app_pin_bridge_mac 2>"$T/err"
+  eq "$APP_BRIDGE_PINNED" 0 "pinned"
+  eq "$(<"$T/err")" "" "silent"
+  eq "$(<"$FAKE_STATE/podman.calls")" 'network exists nextcloud-network' "podman calls"
+}
+t_pin_does_nothing_while_no_container_is_attached() {
+  touch "$FAKE_STATE/network"
+  app_pin_bridge_mac 2>"$T/err"
+  eq "$APP_BRIDGE_PINNED" 0 "pinned"
+  eq "$(<"$T/err")" "" "silent"
+  lacks "$(<"$FAKE_STATE/podman.calls")" unshare "no rootless network namespace may be created"
+}
+t_pin_sets_the_address_the_bridge_already_has() {
+  touch "$FAKE_STATE/network"
+  echo 4f2a91c0d1e2 >"$FAKE_STATE/attached"
+  echo podman3 >"$FAKE_STATE/bridge"
+  echo 02:5e:11:22:33:44 >"$FAKE_STATE/bridge-mac"
+  app_pin_bridge_mac 2>"$T/err"
+  eq "$APP_BRIDGE_PINNED" 1 "pinned"
+  has "$(<"$FAKE_STATE/podman.calls")" 'unshare --rootless-netns /bin/sh -c'
+  has "$(<"$FAKE_STATE/ip.calls")" 'link set dev podman3 address 02:5e:11:22:33:44'
+  has "$(<"$T/err")" 'nextcloud-network: bridge podman3 keeps the MAC address 02:5e:11:22:33:44'
+}
+t_pin_failure_is_a_warning_and_the_script_goes_on() {
+  touch "$FAKE_STATE/network" "$FAKE_STATE/unshare-fails"
+  echo 4f2a91c0d1e2 >"$FAKE_STATE/attached"
+  echo podman3 >"$FAKE_STATE/bridge"
+  local rc=0
+  app_pin_bridge_mac 2>"$T/err" || rc=$?
+  eq "$rc" 0 "exit code"
+  eq "$APP_BRIDGE_PINNED" 0 "pinned"
+  has "$(<"$T/err")" 'WARNING: could not fix the MAC address of bridge podman3'
+  has "$(<"$T/err")" 'cannot join the rootless network namespace'
+}
+t_pin_bridge_missing_in_the_namespace_is_a_warning() {
+  touch "$FAKE_STATE/network"
+  echo 4f2a91c0d1e2 >"$FAKE_STATE/attached"
+  echo podman3 >"$FAKE_STATE/bridge"
+  app_pin_bridge_mac 2>"$T/err"
+  eq "$APP_BRIDGE_PINNED" 0 "pinned"
+  has "$(<"$T/err")" 'WARNING: could not fix the MAC address of bridge podman3'
+  lacks "$(<"$FAKE_STATE/ip.calls")" 'link set' "no address without a bridge"
+}
+t_pin_refuses_a_bridge_name_it_cannot_trust() {
+  touch "$FAKE_STATE/network"
+  echo 4f2a91c0d1e2 >"$FAKE_STATE/attached"
+  echo 'podman3;reboot' >"$FAKE_STATE/bridge"
+  app_pin_bridge_mac 2>"$T/err"
+  has "$(<"$T/err")" 'cannot read the bridge name of nextcloud-network'
+  lacks "$(<"$FAKE_STATE/podman.calls")" unshare
+}
+t_pin_does_nothing_in_a_dry_run() {
+  touch "$FAKE_STATE/network"
+  QL_DRY_RUN=1 app_pin_bridge_mac
+  eq "$(count "$FAKE_STATE/podman.calls")" 0 "podman calls"
+}
+
+# ---- the gateway unit runs the same command at every start ----------------------------------------
+gateway_pin_line() { sed -n 's/^ExecStartPre=-//p' "$REPO/quadlet/nextcloud-gateway.container" | grep -F 'pin-bridge-mac'; }
+t_gateway_unit_pins_best_effort_with_the_same_script() {
+  local line
+  line=$(gateway_pin_line) || die_t "no ExecStartPre=- line with pin-bridge-mac in nextcloud-gateway.container"
+  line=${line//\$\$/\$} # systemd turns $$ into $
+  eval "set -- $line"
+  eq "$#" 6 "words: timeout 30 sh -c <outer script> <inner script>"
+  eq "$1 $2 $3 $4" '/usr/bin/timeout 30 /bin/sh -c' "a bounded sh"
+  eq "$6" "$APP_PIN_MAC_SH" "the script in the rootless network namespace is app.sh's"
+  has "$5" '/usr/bin/podman ps -q --filter network=nextcloud-network' "only while a container is attached"
+  # shellcheck disable=SC2016 # the text of the unit's command
+  has "$5" 'exec /usr/bin/podman unshare --rootless-netns /bin/sh -c "$0" pin-bridge-mac "$br"'
+}
+t_gateway_unit_command_sets_the_current_address() {
+  local line outer
+  line=$(gateway_pin_line)
+  line=${line//\$\$/\$}
+  eval "set -- $line"
+  outer=${5//\/usr\/bin\/podman/$FAKE/podman}
+  touch "$FAKE_STATE/network"
+  echo 4f2a91c0d1e2 >"$FAKE_STATE/attached"
+  echo podman9 >"$FAKE_STATE/bridge"
+  echo 02:aa:bb:cc:dd:ee >"$FAKE_STATE/bridge-mac"
+  local out
+  out=$(/bin/sh -c "$outer" "$6") || die_t "the unit's command failed: $out"
+  eq "$out" 'bridge podman9 keeps the MAC address 02:aa:bb:cc:dd:ee' "what lands in the journal"
+  has "$(<"$FAKE_STATE/ip.calls")" 'link set dev podman9 address 02:aa:bb:cc:dd:ee'
+  : >"$FAKE_STATE/attached"
+  : >"$FAKE_STATE/ip.calls"
+  if /bin/sh -c "$outer" "$6" >/dev/null 2>&1; then die_t "with nothing attached the command must stop before podman unshare"; fi
+  eq "$(count "$FAKE_STATE/ip.calls")" 0 "no ip call with nothing attached"
+}
+
 # ---- where the helpers are used -------------------------------------------------------------------
 # occ calls that discard their output without app_occ_retry, by file: each one is a documented best effort
 # (or a probe inside a retried step), never a step that must succeed.
@@ -223,17 +319,19 @@ t_no_occ_call_discards_its_output_unretried() {
     'scripts/upgrade.sh: app_occ maintenance:mode --on >/dev/null 2>&1 || ql_warn "could not switch maintenance mode on before the restart; the entrypoint does it too"')
   eq "$got" "$want" "occ calls with discarded output and no retry"
 }
-t_install_waits_after_it_restarts() {
-  local apply wait
+t_install_pins_before_it_restarts_and_waits_after() {
+  local pin apply wait
+  pin=$(grep -n '^app_pin_bridge_mac$' "$REPO/scripts/install.sh" | head -n1 | cut -d: -f1)
   apply=$(grep -n '^ql_apply_units ' "$REPO/scripts/install.sh" | cut -d: -f1)
   wait=$(grep -n '^app_wait_ready ' "$REPO/scripts/install.sh" | cut -d: -f1)
-  [[ -n $apply && -n $wait ]] || die_t "apply [$apply], wait [$wait]"
-  ((apply < wait)) || die_t "order: apply $apply, wait $wait"
+  [[ -n $pin && -n $apply && -n $wait ]] || die_t "pin [$pin], apply [$apply], wait [$wait]"
+  ((pin < apply && apply < wait)) || die_t "order: pin $pin, apply $apply, wait $wait"
   lacks "$(sed -n "${apply},\$p" "$REPO/scripts/install.sh")" 'app_wait_status' "after the restarts"
 }
 t_scripts_that_restart_wait_until_the_app_answers() {
   local f
   for f in restore.sh upgrade.sh backup.sh; do
+    grep -q 'app_pin_bridge_mac' "$REPO/scripts/$f" || die_t "$f does not fix the bridge's address"
     grep -q 'app_wait_ready' "$REPO/scripts/$f" || die_t "$f does not wait with app_wait_ready"
     if grep -n 'app_wait_status' "$REPO/scripts/$f"; then die_t "$f still waits on status.php alone"; fi
   done
