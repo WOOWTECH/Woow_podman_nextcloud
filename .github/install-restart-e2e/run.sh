@@ -14,17 +14,27 @@
 #
 #   prep userenv images trees base   packages, user manager, public images by digest, the 19a7609 and 284266a
 #                                    trees, a fresh install of 19a7609
+#   base-checkout           a fresh install of this checkout instead (what golden-image builds and new devices run):
+#                           its first pin finds no network, the second runs after the units start, the gateway's
+#                           ExecStartPre pins at its very first start, app_wait_ready waits through Nextcloud's initial
+#                           install, occ and richdocuments run on a new instance; bridge and app watched from creation
 #   samples <kind> <count>  each sample: 19a7609 running on a new (unpinned) bridge, then install.sh of
 #                             before         284266a                (maint/image-v1 without this fix)
 #                             pinned-before  284266a, the bridge pinned first with this branch's app_pin_bridge_mac
 #                             after          this checkout
 #                             after-over-284266a  this checkout, after 284266a ran over that 19a7609 (step 3 as it
 #                                            is; it may stop silently): it restarts the gateway only
+#                           or, after base-checkout (no reset in between):
+#                             fresh-restart  this checkout with a comment added to the office and gateway units, then
+#                                            this checkout again, and so on: each install.sh restarts exactly those two
+#                                            on the bridge the fresh install created
 #                           A sample whose reset fails is not counted, and the phase fails unless all were counted.
 #   mechanism <count>       single restarts of the gateway or office; the guess beforehand (does the port with the
 #                           app's cached gateway address leave?) is a heuristic: the analysis applies the corrected
 #                           model (any bridge address change while the app caches the old address strands it)
 #   macopt                  does podman 4.9.3 / netavark 1.4.0 take a MAC address in a network definition?
+#   fullstart <count>       the whole stack stopped (its bridge goes with the last container) and started again, as at
+#                           boot: the new bridge pinned by the gateway's start, joins and outages after the app answered
 #   negative                a stale (permanent) neighbour entry in the app, what a bridge MAC change leaves behind:
 #                           app_occ_retry with a 5 s bound must fail and print occ's error; the default bound and
 #                           install.sh must ride the stall out
@@ -55,6 +65,7 @@ C19=19a76095e00f80167453856295c0b26b4f38beae  # what the reference devices run (
 C284=284266aa33c1e56ba569f82ee1e0e83afcee1c22 # maint/image-v1 without this fix (the update path's step 3)
 T19=$WORK/tree-19a7609
 T284=$WORK/tree-284266a
+TMOD=$WORK/tree-modified # this checkout with a comment added to the office and gateway units (fresh-restart)
 DNS_NAME=nextcloud-db.dns.podman
 STALE_MAC=00:00:5e:00:53:01 # documentation range (RFC 7042): no port on the bridge has it
 CONTAINERS=(nextcloud-db nextcloud-redis nextcloud-app nextcloud-office nextcloud-gateway)
@@ -141,6 +152,23 @@ pin_before_restart() { # pin_before_restart <install log>: the bridge was pinned
   grep -E 'keeps the MAC address|restarting \(changed\)' "$1" | head -n 3
   [[ -n $pin && -n $restart ]] && ((pin < restart))
 }
+units_start_line() { grep -nE 'install\.sh: (restarting \(changed\)|starting):' "$1" | head -n1 | cut -d: -f1; }
+pin_skipped_before_start() { # pin_skipped_before_start <install log>: before the units started (a fresh host: no network
+  # yet) install.sh neither pinned nor warned about the pin
+  local start pin
+  start=$(units_start_line "$1")
+  pin=$(grep -nE 'keeps the MAC address|could not fix the MAC address|cannot read the bridge name' "$1" | head -n1 | cut -d: -f1)
+  printf 'the units start at line %s; the first pin line or pin warning is at line %s\n' "${start:-none}" "${pin:-none}"
+  grep -E 'restarting \(changed\)|starting: |keeps the MAC address|could not fix the MAC|cannot read the bridge' "$1" | head -n 4
+  [[ -n $start ]] && { [[ -z $pin ]] || ((pin > start)); }
+}
+pin_after_start() { # pin_after_start <install log> <mac>: install.sh's own pin, after the units started, names this address
+  local start line
+  start=$(units_start_line "$1")
+  line=$(grep -nE 'install\.sh: .*keeps the MAC address' "$1" | head -n1)
+  printf 'the units start at line %s; %s\nwant the address %s\n' "${start:-none}" "${line:-no pin line of install.sh}" "$2"
+  [[ -n $start && -n $line && $2 != none && $line == *"keeps the MAC address $2"* ]] && ((${line%%:*} > start))
+}
 same_mac() { # same_mac <before> <after>
   printf 'bridge MAC before %s, after %s\n' "$1" "$2"
   [[ $1 != none && $1 == "$2" ]]
@@ -211,8 +239,19 @@ tree_label() {
     "$T19") echo 19a7609 ;;
     "$T284") echo 284266a ;;
     "$REPO") echo "this checkout ($(git -C "$REPO" rev-parse --short HEAD))" ;;
+    "$TMOD") echo "this checkout ($(git -C "$REPO" rev-parse --short HEAD)) with a comment in the office and gateway units" ;;
     *) echo "$1" ;;
   esac
+}
+make_tmod() { # this checkout with one comment line added to the office and gateway units: install.sh of it restarts
+  # exactly those two (as the update path's step 3 does), install.sh of this checkout after it restarts them again
+  [[ ! -d $TMOD ]] || return 0
+  git -C "$REPO" worktree add --detach "$TMOD" HEAD >/dev/null 2>&1
+  local f
+  for f in nextcloud-office.container nextcloud-gateway.container; do
+    printf '# CI (install-restart-e2e): changed so that install.sh restarts this unit\n' >>"$TMOD/quadlet/$f"
+  done
+  git -C "$TMOD" diff --stat
 }
 
 # ---- the stack's network: bridge, rootless network namespace, app network namespace ---------------------------
@@ -305,8 +344,12 @@ start_monitors() { # start_monitors <dir>
   MON_PIDS=()
   nw http --url "$LOCAL_URL/status.php" --out "$dir/status.jsonl" --stop "$STOP" &
   MON_PIDS+=($!)
-  nw occ --timeout 60 --out "$dir/occ.jsonl" --stop "$STOP" &
-  MON_PIDS+=($!)
+  # MON_OCC=0: no occ watcher. During Nextcloud's initial install an occ run of its own could write config.php
+  # (an instance ID) between the writes of the entrypoint's occ maintenance:install.
+  if [[ ${MON_OCC:-1} == 1 ]]; then
+    nw occ --timeout 60 --out "$dir/occ.jsonl" --stop "$STOP" &
+    MON_PIDS+=($!)
+  fi
   podman events --format json >"$dir/podman-events.jsonl" 2>&1 &
   EVENTS_PID=$!
   if [[ -n $NS_PID ]]; then
@@ -329,6 +372,45 @@ start_monitors() { # start_monitors <dir>
     MON_PIDS+=($!)
   fi
   sleep 2
+}
+late_watch() { # late_watch <dir>: run in the background after start_monitors, when a start of the whole stack is to
+  # come (no bridge, no app yet): starts the bridge and rootless-netns DNS monitors as soon as aardvark-dns serves a
+  # network that has the bridge, and the app's neighbour and DNS monitors as soon as the app container runs
+  local dir=$1 br='' gw='' ns='' app='' pid
+  local -a pids=()
+  while [[ ! -e $STOP ]]; do
+    if [[ -z $br || -z $gw ]]; then
+      br=$(bridge_name || true) gw=$(gateway_ip || true)
+    fi
+    if [[ -n $br && -n $gw && -z $ns ]]; then
+      for pid in $(pgrep -u "$(id -u)" -x aardvark-dns || true); do
+        if sudo nsenter -t "$pid" -n ip link show dev "$br" >/dev/null 2>&1; then
+          ns=$pid
+          break
+        fi
+      done
+      if [[ -n $ns ]]; then
+        printf '%s bridge %s in the rootless network namespace of pid %s\n' "$(stamp)" "$br" "$ns" >>"$dir/late-watch.txt"
+        sudo nsenter -t "$ns" -n python3 -I "$HERE/netwatch.py" bridge --dev "$br" --out "$dir/bridge.jsonl" --stop "$STOP" &
+        pids+=($!)
+        sudo nsenter -t "$ns" -n python3 -I "$HERE/netwatch.py" dns --server "$gw" --name "$DNS_NAME" --out "$dir/dns-ns.jsonl" --stop "$STOP" &
+        pids+=($!)
+      fi
+    fi
+    if [[ -n $gw && -z $app ]]; then
+      pid=$(ctr_pid nextcloud-app || true)
+      if [[ $pid =~ ^[1-9][0-9]*$ ]]; then
+        app=$pid
+        printf '%s app container pid %s\n' "$(stamp)" "$app" >>"$dir/late-watch.txt"
+        sudo nsenter -t "$app" -n python3 -I "$HERE/netwatch.py" neigh --dst "$gw" --out "$dir/neigh-app.jsonl" --stop "$STOP" &
+        pids+=($!)
+        sudo nsenter -t "$app" -n python3 -I "$HERE/netwatch.py" dns --server "$gw" --name "$DNS_NAME" --out "$dir/dns-app.jsonl" --stop "$STOP" &
+        pids+=($!)
+      fi
+    fi
+    sleep 0.2
+  done
+  for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
 }
 stop_monitors() { # stop_monitors <dir>
   local pid
@@ -538,6 +620,117 @@ phase_base() {
   gate base
 }
 
+phase_base_checkout() { # a fresh install of this checkout: the path of golden-image builds and new devices
+  local env=$HOME/.config/nextcloud/nextcloud.env dir=$RES/fresh-install rc t_mon t_start t_end mac_after line a log
+  mkdir -p "$dir"
+  log=$dir/install.log a=$dir/analysis.json
+  say 'throwaway passwords of this run: generated here, masked before any use'
+  new_secret "$PRIV/db-password"
+  new_secret "$PRIV/admin-password"
+  new_secret "$PRIV/office-password"
+  podman secret create nextcloud-office-password "$PRIV/office-password" >/dev/null
+  say "this checkout's scripts/install.sh, first run: it writes nextcloud.env and stops for the review"
+  if (cd "$REPO" && scripts/install.sh) >"$dir/install-1.log" 2>&1; then rc=0; else rc=$?; fi
+  check fresh-install 'first run created nextcloud.env' bash -c "test $rc = 0 && test -f '$env'"
+  gate fresh-install
+  set_env_key "$env" HOST_BIND 0.0.0.0
+  set_env_key "$env" NEXTCLOUD_PUBLIC_URL "$PUBLIC_URL"
+  set_env_key "$env" COLLABORA_SERVER_NAME "$LAN_IP:18081"
+  set_env_key "$env" NEXTCLOUD_TRUSTED_DOMAINS "localhost 127.0.0.1 $LAN_IP"
+  say "this checkout's scripts/install.sh, second run, once (not repeated): app image, units, Nextcloud's initial install, Office, smoke test"
+  t_mon=$(stamp)
+  # status.php and podman events from the host; the bridge, the rootless network namespace and the app's network
+  # namespace are watched from the moment they exist; no occ watcher during the initial install (start_monitors)
+  MON_OCC=0 NS_PID='' APP_PID='' start_monitors "$dir"
+  late_watch "$dir" &
+  MON_PIDS+=($!)
+  t_start=$(stamp)
+  if (cd "$REPO" && scripts/install.sh --db-password-file "$PRIV/db-password" \
+    --admin-password-file "$PRIV/admin-password") >"$log" 2>&1; then rc=0; else rc=$?; fi
+  t_end=$(stamp)
+  sleep 30
+  stop_monitors "$dir"
+  facts "$dir" after
+  mac_after=$(bridge_mac)
+  collect_logs "$dir" "$t_mon"
+  write_markers "$dir" label=fresh-install kind=fresh-install tree="$(tree_label "$REPO")" rc="$rc" \
+    t_monitor_start="$t_mon" t_step_start="$t_start" t_step_end="$t_end" t_monitor_end="$(stamp)" \
+    restarted="$(sed -n 's/.*restarting (changed): //p' "$log" | head -n1)" \
+    error_line="$(grep -E ': ERROR: ' "$log" | tail -n1)" app_id_before=none \
+    app_id_after="$(podman inspect --format '{{.Id}}' nextcloud-app 2>/dev/null || echo none)" \
+    mac_before=none mac_after="$mac_after" assign_before=none assign_after="$(assign_type)"
+  line=$(nw analyze "$dir" 2>&1) || line="analysis failed: $line"
+  tail -n 30 "$log"
+  info fresh-install 'measured' "$line"
+  info fresh-install 'joins (s after install.sh started), bridge address changes after the app joined, outages after the first good answer' \
+    "$(python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(json.dumps({k: r.get(k) for k in ("joins_s", "mac_changes_after_app_join", "mac_changes", "would_move_unpinned", "after_up", "probes")}, indent=1))' "$a" 2>&1)"
+  info fresh-install 'occ calls retried during the initial install' "$(grep -E 'succeeded at attempt|failed \(exit code' "$log" || echo 'none')"
+  check fresh-install 'install.sh exited 0 at its first attempt (a fresh host: Nextcloud installs while it waits)' exit_is "$rc" 0
+  check fresh-install 'its pin before the start found no network and did nothing (no pin line, no pin warning)' \
+    pin_skipped_before_start "$log"
+  check fresh-install 'it pinned the new bridge after the units started (the address the bridge has now)' \
+    pin_after_start "$log" "$mac_after"
+  check fresh-install "the gateway's ExecStartPre pinned the bridge at the gateway's very first start" \
+    gateway_pinned_since "$t_start" "$mac_after"
+  check fresh-install "app_wait_ready waited through Nextcloud's initial install" \
+    log_has "$log" 'waiting for the app to answer status\.php and occ status'
+  check fresh-install '... until status.php and occ status answered twice in a row' \
+    log_has "$log" 'install\.sh: status\.php: version .*occ status runs \(two checks in a row'
+  check fresh-install 'configure-office.sh installed and configured richdocuments on the new instance' \
+    log_has "$log" 'configure-office\.sh: Office is configured for'
+  check fresh-install 'no occ call or step failed for good (no final occ failure, no ERROR line)' \
+    lacks_line "$log" 'failed [0-9]+ time\(s\) within|: ERROR: '
+  check fresh-install 'the smoke test passed' log_has "$log" 'is installed and healthy'
+  check fresh-install 'the bridge is pinned (addr_assign_type 3)' bash -c "grep -x 'bridge addr_assign_type 3' '$dir/facts-after.txt'"
+  check fresh-install 'data: the bridge was watched from its creation' field_at_least "$a" "r['probes']['bridge_rows']" 1
+  check fresh-install "data: the app's neighbour entry and name lookups were watched" field_at_least "$a" "r['probes']['dns_app']" 1
+  check fresh-install 'data: status.php was probed' field_at_least "$a" "r['probes']['status']" 1
+  gate fresh-install
+}
+
+phase_fullstart() { # phase_fullstart <count>: stop the whole stack (the bridge and the rootless network namespace go with
+  # the last container), start it again as at boot, and watch the new bridge and the app from the moment they exist
+  local i d rc t_mon t_start t_up mac_after line a
+  for i in $(seq 1 "$1"); do
+    d=$RES/fullstart/start-$i
+    mkdir -p "$d"
+    say "full start $i: stop nextcloud.target, then start it again"
+    settle "$d/settle-before.log" || true
+    if ! { systemctl --user stop nextcloud-cron.timer nextcloud.target && no_containers; } >"$d/stop.log" 2>&1; then
+      check "fullstart-$i" 'the whole stack stopped' bash -c "cat '$d/stop.log'; false"
+      continue
+    fi
+    t_mon=$(stamp)
+    NS_PID='' APP_PID='' start_monitors "$d"
+    late_watch "$d" &
+    MON_PIDS+=($!)
+    t_start=$(stamp)
+    if systemctl --user start nextcloud.target nextcloud-cron.timer >"$d/start.log" 2>&1; then rc=0; else rc=$?; fi
+    t_up=''
+    if settle "$d/settle.log"; then t_up=$(stamp); fi # settle idles 45 s once the stack answers
+    stop_monitors "$d"
+    facts "$d" after
+    mac_after=$(bridge_mac)
+    collect_logs "$d" "$t_mon"
+    write_markers "$d" label="fullstart-$i" kind=fullstart action='systemctl --user start nextcloud.target' rc="$rc" \
+      t_monitor_start="$t_mon" t_step_start="$t_start" t_step_end="${t_up:-$t_start}" t_monitor_end="$(stamp)" \
+      mac_before=none mac_after="$mac_after" assign_before=none assign_after="$(assign_type)"
+    line=$(nw analyze "$d" 2>&1) || line="analysis failed: $line"
+    a=$d/analysis.json
+    info "fullstart-$i" 'measured' "$line"
+    info "fullstart-$i" 'joins (s after the start), bridge address changes after the app joined, outages after the first good answer' \
+      "$(python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(json.dumps({k: r.get(k) for k in ("joins_s", "mac_changes_after_app_join", "mac_changes", "would_move_unpinned", "after_up", "probes")}, indent=1))' "$a" 2>&1)"
+    check "fullstart-$i" 'the stack started and answered status.php, occ status and Collabora discovery' \
+      bash -c "test $rc = 0 && test -n '$t_up' || { tail -n 5 '$d/settle.log'; cat '$d/start.log'; false; }"
+    check "fullstart-$i" 'the new bridge is pinned (addr_assign_type 3)' bash -c "grep -x 'bridge addr_assign_type 3' '$d/facts-after.txt'"
+    check "fullstart-$i" "the gateway's ExecStartPre pinned it at the gateway's start (the address the bridge has now)" \
+      gateway_pinned_since "$t_start" "$mac_after"
+    check "fullstart-$i" 'data: the bridge was watched from its creation' field_at_least "$a" "r['probes']['bridge_rows']" 1
+    check "fullstart-$i" "data: the app's name lookups were watched" field_at_least "$a" "r['probes']['dns_app']" 1
+  done
+  gate fullstart
+}
+
 sample() { # sample <kind> <n>
   local kind=$1 n=$2 dir tree rc t_mon t_start t_end t_monend app_before mac_before as_before cached label
   label=$kind-$n
@@ -546,17 +739,29 @@ sample() { # sample <kind> <n>
   case $kind in
     before | pinned-before) tree=$T284 ;;
     after | after-over-284266a) tree=$REPO ;;
+    fresh-restart) if ((n % 2)); then tree=$TMOD; else tree=$REPO; fi ;;
     *) echo "unknown sample kind $kind" >&2; return 2 ;;
   esac
-  if [[ $kind == after-over-284266a ]]; then
-    say "sample $label: 284266a over 19a7609 (step 3 as it is), then install.sh of $(tree_label "$tree") over that"
+  if [[ $kind == fresh-restart ]]; then
+    # No reset: the bridge is the one the fresh install of this checkout created (base-checkout), and every sample
+    # flips the comment in the office and gateway units, so install.sh restarts exactly those two.
+    say "sample $label: install.sh of $(tree_label "$tree") over the fresh install of this checkout (restarts nextcloud-office and nextcloud-gateway)"
+    if ! settle "$dir/reset.log"; then
+      info "sample-$label" 'the stack did not settle; sample not counted' "$(tail -n 20 "$dir/reset.log")"
+      echo "$label" >>"$WORK/skipped-samples"
+      return 0
+    fi
   else
-    say "sample $label: install.sh of $(tree_label "$tree") over 19a7609 (restarts nextcloud-office and nextcloud-gateway)"
-  fi
-  if ! reset_to_base "$dir"; then
-    info "sample-$label" 'reset to 19a7609 failed; sample not counted' "$(tail -n 20 "$dir"/reset*.log)"
-    echo "$label" >>"$WORK/skipped-samples"
-    return 0
+    if [[ $kind == after-over-284266a ]]; then
+      say "sample $label: 284266a over 19a7609 (step 3 as it is), then install.sh of $(tree_label "$tree") over that"
+    else
+      say "sample $label: install.sh of $(tree_label "$tree") over 19a7609 (restarts nextcloud-office and nextcloud-gateway)"
+    fi
+    if ! reset_to_base "$dir"; then
+      info "sample-$label" 'reset to 19a7609 failed; sample not counted' "$(tail -n 20 "$dir"/reset*.log)"
+      echo "$label" >>"$WORK/skipped-samples"
+      return 0
+    fi
   fi
   if [[ $kind == after-over-284266a ]]; then
     # The device as step 3 leaves it today: 284266a's units applied and office and gateway restarted, its
@@ -632,11 +837,23 @@ sample() { # sample <kind> <n>
       check "sample-$label" 'control: the bridge kept its MAC address' field_is "$a" "len(r['mac_changes'])" 0
       check "sample-$label" 'control: 284266a install.sh exited 0 on the pinned bridge' exit_is "$rc" 0
       ;;
+    fresh-restart)
+      check "sample-$label" 'install.sh exited 0' exit_is "$rc" 0
+      check "sample-$label" 'restarted nextcloud-office and nextcloud-gateway (their units changed), as the update path does' \
+        field_is "$a" "r['restarted']" 'nextcloud-office.service nextcloud-gateway.service'
+      check "sample-$label" 'the app container was not restarted' field_is "$a" "r['app_restarted']" False
+      check "sample-$label" 'install.sh pinned the bridge before the restarts' pin_before_restart "$dir/install.log"
+      check "sample-$label" 'the bridge kept its MAC address' field_is "$a" "len(r['mac_changes'])" 0
+      check "sample-$label" "the gateway's ExecStartPre pinned the same address when it started again" \
+        gateway_pinned_since "$t_start" "$mac_before"
+      check "sample-$label" 'status.php down at most 60 s (update path bound)' field_at_most "$a" "r['status']['max_s']" 60
+      ;;
   esac
 }
 
 phase_samples() { # phase_samples <kind> <count>: the phase fails unless every sample was measured
   local i
+  [[ $1 != fresh-restart ]] || make_tmod
   SAMPLES_MEASURED=0
   for i in $(seq 1 "$2"); do sample "$1" "$i"; done
   check "samples-$1" "all $2 samples were measured (a sample whose reset or settle failed is not)" \
@@ -987,9 +1204,11 @@ case $phase in
   images) phase_images ;;
   trees) phase_trees ;;
   base) phase_base ;;
+  base-checkout) phase_base_checkout ;;
   samples) phase_samples "$@" ;;
   mechanism) phase_mechanism "$@" ;;
   macopt) phase_macopt ;;
+  fullstart) phase_fullstart "$@" ;;
   negative) phase_negative ;;
   silent) phase_silent ;;
   lifecycle) phase_lifecycle ;;

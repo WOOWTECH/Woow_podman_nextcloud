@@ -9,12 +9,18 @@
 #           bound and install.sh riding a stall out), then backup, cold backup, restore and upgrade
 #   over284: 284266a over 19a7609 first (step 3 as it is; it may fail), then this checkout over that: a device that
 #           runs step 3 again with this fix
+#   fresh:  a fresh install of this checkout (golden-image builds and new devices), then step-3 restarts of office
+#           and gateway on the bridge it created, full stops and starts of the stack (as at boot), and backup, cold
+#           backup, restore and upgrade
 # The bridge, the app's neighbour entry, DNS from the app and from the rootless network namespace, status.php and
 # occ status are watched throughout. Generated throwaway passwords only (masked); the artifacts hold logs and JSON
 # results (scrubbed), kept 7 days. Markers in the head commit message skip what an earlier run already showed:
-# [skip before], [skip after], [skip negative] and [skip over284] skip those jobs (the before jobs do not depend on
-# this branch's scripts); [negative only] skips the after and over284 jobs and the lifecycle step. A marker counts
-# wherever it stands in the message, prose included: name only the ones meant.
+# [skip before], [skip after], [skip negative], [skip over284] and [skip fresh] skip those jobs (the before jobs do
+# not depend on this branch's scripts); [negative only] skips the after, over284 and fresh jobs and the lifecycle
+# step. A marker counts wherever it stands in the message, prose included: name only the ones meant.
+# The push trigger names the fix branch only, so after a merge it never fires by itself. Keep the workflow for
+# workflow_dispatch, point the trigger at another branch, or drop it together with .github/install-restart-e2e/:
+# nothing in scripts/, quadlet/ or the other workflows uses them.
 # See .github/install-restart-e2e/run.sh.
 name: install-restart-e2e
 
@@ -272,6 +278,64 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: restart-e2e-over284-${{ matrix.runner }}
+          path: ${{ runner.temp }}/restart-e2e/results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  fresh:
+    name: fresh ${{ matrix.runner }} - a fresh install of this branch, step-3 restarts, full starts, lifecycle
+    if: ${{ github.event_name != 'push' || !(contains(github.event.head_commit.message, '[negative only]') || contains(github.event.head_commit.message, '[skip fresh]')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scratch directory of the run
+        run: echo "E2E_WORK=$RUNNER_TEMP/restart-e2e" >> "$GITHUB_ENV"
+      - name: Prepare the runner (packages, LAN-like address, registry mirror)
+        timeout-minutes: 15
+        run: bash .github/install-restart-e2e/run.sh prep
+      - name: Rootless Podman + systemd --user with linger
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh userenv
+      - name: Public images by digest
+        timeout-minutes: 30
+        run: bash .github/install-restart-e2e/run.sh images
+      - name: The 19a7609 and 284266a trees
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh trees
+      - name: Fresh install of this checkout (no 19a7609 underneath; install.sh runs once)
+        id: base
+        timeout-minutes: 45
+        run: bash .github/install-restart-e2e/run.sh base-checkout
+      - name: Step-3 restarts of office and gateway on the bridge the fresh install created, 3 times
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 40
+        run: bash .github/install-restart-e2e/run.sh samples fresh-restart 3
+      - name: Full stop and start of the stack (as at boot), 3 times
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 40
+        run: bash .github/install-restart-e2e/run.sh fullstart 3
+      - name: Lifecycle - backup, cold backup, restore, upgrade with this checkout
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 60
+        run: bash .github/install-restart-e2e/run.sh lifecycle
+      - name: Collect, scrub and summarize
+        id: final
+        if: always()
+        timeout-minutes: 10
+        run: bash .github/install-restart-e2e/run.sh final
+      - name: Keep the results (logs and JSON only, scrubbed)
+        if: always() && steps.final.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restart-e2e-fresh-${{ matrix.runner }}
           path: ${{ runner.temp }}/restart-e2e/results/
           retention-days: 7
           if-no-files-found: warn
