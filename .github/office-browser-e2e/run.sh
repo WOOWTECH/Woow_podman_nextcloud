@@ -199,13 +199,6 @@ fault_refuses_post() { # the fault location refuses a POST on a WOPI contents pa
   printf 'POST answered %s%s\n' "$code" "$([[ $out == *nginx* ]] && echo ' (nginx error page)')"
   [[ $code == 403 && $out == *nginx* ]]
 }
-fault_passes_get() { # ... and passes a GET on to Nextcloud (no nginx error page)
-  local out code
-  out=$(curl -s -m 10 -w '\n%{http_code}' "$LOCAL_URL/index.php/apps/richdocuments/wopi/files/1_ci-precheck/contents" || true)
-  code=${out##*$'\n'}
-  printf 'GET answered %s%s\n' "$code" "$([[ $out == *nginx* ]] && echo ' (nginx error page)')"
-  [[ $code != 000 && $out != *nginx* ]]
-}
 putfile_refused() { # putfile_refused <gateway log>: the gateway answered 403 to Collabora's PutFile at least once
   local n
   n=$(grep -E '"POST [^"]*/apps/richdocuments/wopi/files/[^/" ]+/contents[^"]*" 403 ' "$1" | grep -vc 'ci-precheck' || true)
@@ -266,10 +259,13 @@ phase_prep() {
     printf 'commit: %s\n' "$(git -C "$REPO" rev-parse HEAD)"
   } | tee "$RES/runner.txt"
   say 'packages: rootless Podman (Ubuntu 24.04 ships 4.9.3) and what it needs'
+  # The log belongs to the runner user: only apt-get runs as root (SC2024 is about that on purpose).
+  # shellcheck disable=SC2024
   if ! sudo apt-get update -q >"$RES/apt.log" 2>&1; then
     tail -n 30 "$RES/apt.log"
     exit 1
   fi
+  # shellcheck disable=SC2024
   if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q podman dbus-user-session uidmap slirp4netns passt \
     netavark aardvark-dns fuse-overlayfs crun catatonit python3-venv >>"$RES/apt.log" 2>&1; then
     tail -n 30 "$RES/apt.log"
@@ -460,7 +456,8 @@ PY
   systemctl --user restart nextcloud-gateway.service
   check negative-save 'the gateway answers again with the fault in place' wait_http "$LOCAL_URL/status.php" 200 180
   check negative-save 'the fault refuses a POST on a WOPI contents path' fault_refuses_post
-  check negative-save 'the fault passes a GET on a WOPI contents path to Nextcloud' fault_passes_get
+  # No GET probe: a WOPI request without a token answers slowly with 500. That GetFile still passes is shown by
+  # the test itself below (the document loads and the edit reaches it).
   gate negative-save
   say "tests/office_browser.py with saving refused ($label): it must fail at its save check"
   if run_test "$log" "$REPO/tests/office_browser.py"; then rc=0; else rc=$?; fi
