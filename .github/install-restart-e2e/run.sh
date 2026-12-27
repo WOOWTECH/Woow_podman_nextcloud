@@ -20,6 +20,7 @@
 #                             after          this checkout
 #                             after-over-284266a  this checkout, after 284266a ran over that 19a7609 (step 3 as it
 #                                            is; it may stop silently): it restarts the gateway only
+#                           A sample whose reset fails is not counted, and the phase fails unless all were counted.
 #   mechanism <count>       single restarts of the gateway or office; the guess beforehand (does the port with the
 #                           app's cached gateway address leave?) is a heuristic: the analysis applies the corrected
 #                           model (any bridge address change while the app caches the old address strands it)
@@ -30,7 +31,9 @@
 #   silent                  the same stall started the moment install.sh's wait for the app is over: 284266a exits 1
 #                           without a word (the defect); this checkout with a 5 s bound stops with occ's error, with
 #                           the default bound it retries and finishes
-#   lifecycle               backup.sh, backup.sh --cold, restore.sh --with-html, upgrade.sh of this checkout
+#   lifecycle               backup.sh, backup.sh --cold, restore.sh --with-html, upgrade.sh of this checkout: the
+#                           bridge's address compared before and after (hot steps keep it); after a step that stops the
+#                           stack, a gateway journal line from the step names the new bridge's address
 #   final                   state, logs, scrub (generated passwords), samples table
 #
 # Results go to $E2E_WORK/results (uploaded after the scrub). The run's generated throwaway passwords stay in
@@ -62,6 +65,7 @@ PINNED_IMAGES=(
   'nextcloud-gateway docker.io/nginxinc/nginx-unprivileged@sha256:f7d0d0f2ebc0486dc110278672b9073f7fd641e58376b112b0c8865cf36d2e36 696695300a3c18a324c07ecb41f220e8c470302148b0378770cf5c70e6458ea0 docker.io/nginxinc/nginx-unprivileged:1.29.3-alpine'
 )
 FAILED=0
+SAMPLES_MEASURED=0
 
 say() { printf '\n=== %s\n' "$*"; }
 stamp() { date +%s.%N; }
@@ -123,6 +127,12 @@ field_at_most() { # field_at_most <analysis.json> <python expression on r> <max>
   printf '%s = %s (at most %s)\n' "$2" "$got" "$3"
   python3 -I -c 'import sys; sys.exit(0 if float(sys.argv[1]) <= float(sys.argv[2]) else 1)' "$got" "$3"
 }
+field_at_least() { # field_at_least <analysis.json> <python expression on r> <min>: a data guard
+  local got
+  got=$(python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2" 2>&1) || got="unreadable: $got"
+  printf '%s = %s (at least %s)\n' "$2" "$got" "$3"
+  python3 -I -c 'import sys; sys.exit(0 if float(sys.argv[1]) >= float(sys.argv[2]) else 1)' "$got" "$3" 2>/dev/null
+}
 pin_before_restart() { # pin_before_restart <install log>: the bridge was pinned before ql_apply_units restarted
   local pin restart
   pin=$(grep -n 'keeps the MAC address' "$1" | head -n1 | cut -d: -f1)
@@ -130,6 +140,19 @@ pin_before_restart() { # pin_before_restart <install log>: the bridge was pinned
   printf 'pin at line %s, restarts at line %s\n' "${pin:-none}" "${restart:-none}"
   grep -E 'keeps the MAC address|restarting \(changed\)' "$1" | head -n 3
   [[ -n $pin && -n $restart ]] && ((pin < restart))
+}
+same_mac() { # same_mac <before> <after>
+  printf 'bridge MAC before %s, after %s\n' "$1" "$2"
+  [[ $1 != none && $1 == "$2" ]]
+}
+gateway_pinned_since() { # gateway_pinned_since <unix time> <mac>: the gateway unit's ExecStartPre logged a pin after that
+  # time, and its last such line names this address
+  local lines
+  lines=$(journalctl --user -u nextcloud-gateway.service --since "@${1%.*}" -o short-iso-precise --no-pager 2>/dev/null |
+    grep -F 'keeps the MAC address' || true)
+  printf 'gateway journal since %s (UTC), pin lines:\n%s\nwant the address %s in the last one\n' \
+    "$(date -u -d "@${1%.*}" +%H:%M:%S)" "${lines:-(none)}" "$2"
+  [[ -n $lines && $2 != none && $(tail -n 1 <<<"$lines") == *"keeps the MAC address $2"* ]]
 }
 no_containers() {
   local deadline=$((SECONDS + 240)) left
@@ -205,6 +228,10 @@ netns_pid() { # netns_pid <bridge>: a process inside the rootless network namesp
     fi
   done
   return 1
+}
+netns_id() { # the rootless network namespace's identity (net:[inode]): a stop of the whole stack replaces it
+  [[ -n ${NS_PID:-} ]] || { echo none; return 0; }
+  sudo readlink "/proc/$NS_PID/ns/net" 2>/dev/null || echo unknown
 }
 in_ns() { sudo nsenter -t "$NS_PID" -n "$@"; }
 in_app() { sudo nsenter -t "$APP_PID" -n "$@"; }
@@ -576,6 +603,12 @@ sample() { # sample <kind> <n>
   line=$(nw analyze "$dir" 2>&1) || line="analysis failed: $line"
   echo "$line"
   info "sample-$label" 'measured' "$line"$'\n'"install.sh, last lines:"$'\n'"$(tail -n 6 "$dir/install.log")"
+  SAMPLES_MEASURED=$((SAMPLES_MEASURED + 1))
+  # Data guards: no bridge rows would make "the bridge kept its MAC address" pass on nothing (the netns monitor did
+  # not start), no probes a downtime of 0 s. The restarts change the bridge's ports, so at least 2 rows.
+  check "sample-$label" 'data: the bridge was watched (at least 2 rows: the restarts change its ports)' \
+    field_at_least "$a" "r['probes']['bridge_rows']" 2
+  check "sample-$label" 'data: status.php was probed' field_at_least "$a" "r['probes']['status']" 1
   case $kind in
     after)
       check "sample-$label" 'install.sh exited 0' exit_is "$rc" 0
@@ -602,9 +635,12 @@ sample() { # sample <kind> <n>
   esac
 }
 
-phase_samples() { # phase_samples <kind> <count>
+phase_samples() { # phase_samples <kind> <count>: the phase fails unless every sample was measured
   local i
+  SAMPLES_MEASURED=0
   for i in $(seq 1 "$2"); do sample "$1" "$i"; done
+  check "samples-$1" "all $2 samples were measured (a sample whose reset or settle failed is not)" \
+    bash -c "echo 'measured: $SAMPLES_MEASURED of $2'; test $SAMPLES_MEASURED -eq $2"
   gate "samples-$1"
 }
 
@@ -615,8 +651,8 @@ phase_mechanism() { # phase_mechanism <count>
   say 'mechanism: a new unpinned bridge, then one restart at a time'
   if [[ ! -e $WORK/base-fresh ]]; then
     if ! reset_to_base "$dir"; then
-      info mechanism 'reset to 19a7609 failed' "$(tail -n 20 "$dir"/reset*.log)"
-      return 0
+      check mechanism 'the stack was reset to 19a7609 on a new bridge' bash -c "tail -n 20 '$dir'/reset*.log; false"
+      gate mechanism
     fi
   else
     rm -f "$WORK/base-fresh"
@@ -827,37 +863,48 @@ phase_silent() {
   gate silent
 }
 
-lifecycle_step() { # lifecycle_step <name> <command...>
-  local name=$1 dir=$RES/lifecycle/$1 rc t_mon
-  shift
+lifecycle_step() { # lifecycle_step <name> <same|new> <command...>
+  # same: the bridge lives on (the step stops no more than some containers); its address must not change.
+  # new: the step stops the whole stack, so the bridge and the rootless network namespace are new ones afterwards;
+  # the gateway's ExecStartPre must have pinned the new bridge during the step (its journal line names the address).
+  local name=$1 bridge=$2 dir=$RES/lifecycle/$1 rc t_mon mac_before ns_before mac_after
+  shift 2
   mkdir -p "$dir"
   say "lifecycle: $name"
   facts "$dir" before
+  mac_before=$(bridge_mac) ns_before=$(netns_id)
   t_mon=$(stamp)
   NS_PID='' APP_PID='' start_monitors "$dir" # host-side monitors only: a cold stop replaces the namespaces
   if (cd "$REPO" && "$@") >"$dir/run.log" 2>&1; then rc=0; else rc=$?; fi
   sleep 10
   stop_monitors "$dir"
   facts "$dir" after
+  mac_after=$(bridge_mac)
   collect_logs "$dir" "$t_mon"
   tail -n 12 "$dir/run.log"
+  info "lifecycle-$name" 'the bridge before and after' \
+    "MAC $mac_before -> $mac_after; rootless network namespace $ns_before -> $(netns_id)"
   check "lifecycle-$name" "$* exited 0" exit_is "$rc" 0
   check "lifecycle-$name" 'the bridge is pinned afterwards (addr_assign_type 3)' bash -c "grep -x 'bridge addr_assign_type 3' '$dir/facts-after.txt'"
+  if [[ $bridge == same ]]; then
+    check "lifecycle-$name" 'the bridge kept its MAC address (before and after the step)' same_mac "$mac_before" "$mac_after"
+  else
+    check "lifecycle-$name" "the gateway's ExecStartPre pinned the new bridge during the step (it names the address the bridge has now)" \
+      gateway_pinned_since "$t_mon" "$mac_after"
+  fi
 }
 
 phase_lifecycle() {
   local cold
-  lifecycle_step backup scripts/backup.sh
-  lifecycle_step backup-cold scripts/backup.sh --cold --no-data
+  lifecycle_step backup same scripts/backup.sh
+  lifecycle_step backup-cold new scripts/backup.sh --cold --no-data
   cold=$(tail -n 1 "$RES/lifecycle/backup-cold/run.log")
-  check lifecycle-backup-cold 'the gateway unit pinned the new bridge at its start' bash -c \
-    "journalctl --user -u nextcloud-gateway.service --no-pager | grep -E 'keeps the MAC address' | tail -n 2 | grep ."
   if [[ -d $cold ]]; then
-    lifecycle_step restore scripts/restore.sh "$cold" --with-html --yes
+    lifecycle_step restore same scripts/restore.sh "$cold" --with-html --yes # the app and gateway restart, office stays
   else
     check lifecycle-restore 'a cold backup directory to restore' bash -c "echo 'no backup directory: $cold'; false"
   fi
-  lifecycle_step upgrade scripts/upgrade.sh --yes
+  lifecycle_step upgrade new scripts/upgrade.sh --yes # its cold backup stops the stack
   gate lifecycle
 }
 
