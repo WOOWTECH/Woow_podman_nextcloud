@@ -10,11 +10,11 @@
 # podman and systemctl are the doubles in tests/shims, placed first on PATH; every test gets
 # its own HOME and shim state. No container is created and the real user manager is never
 # touched. Two host shapes are modelled:
-#   toypark1234      podman-restart.service disabled -> rename, exactly as the seven live
-#                    migrations behave today
-#   woowtechopenclaw podman-restart.service enabled and a container with restart-policy
-#                    `always` -> capture and remove, because a renamed copy would revive at
-#                    the next boot and fight the new Quadlet container
+#   second host       podman-restart.service disabled -> rename, exactly as the seven live
+#                     migrations behave today
+#   reference machine podman-restart.service enabled and a container with restart-policy
+#                     `always` -> capture and remove, because a renamed copy would revive at
+#                     the next boot and fight the new Quadlet container
 #
 # Every test runs in its own subshell on purpose (isolated HOME, shim state, env), so the
 # "modified in a subshell" notes do not apply here:
@@ -75,16 +75,16 @@ mk_api_created() {
   mk_legacy "$1" "$2"
   : >"$SHIM_STATE/containers/$1/createcommand.argv0"
 }
-enable_restart_unit() { # what woowtechopenclaw looks like
+enable_restart_unit() { # what the reference machine looks like
   mkdir -p "$SHIM_STATE/units/podman-restart.service"
   echo enabled >"$SHIM_STATE/units/podman-restart.service/UnitFileState"
 }
 
-# ---- the toypark shape: rename, and nothing else ------------------------------------------
+# ---- the second-host shape: rename, and nothing else --------------------------------------
 t_disabled_restart_unit_keeps_the_rename_path() {
   mk_legacy nextcloud-db unless-stopped
   mk_legacy nextcloud-app unless-stopped
-  eq "$(ql_rollback_strategy nextcloud-db nextcloud-app 2>/dev/null)" rename "strategy on a toypark-like host"
+  eq "$(ql_rollback_strategy nextcloud-db nextcloud-app 2>/dev/null)" rename "strategy on a host like the second host"
   expect_ok app_legacy_retire rename 20260914 "$T/bk" nextcloud-db nextcloud-app
   has "$OUT" "renamed nextcloud-app -> nextcloud-app-legacy-20260914"
   eq "$(ncalls 'podman rename nextcloud-db nextcloud-db-legacy-20260914')" 1 "rename of the db"
@@ -106,12 +106,12 @@ t_always_policy_with_a_disabled_unit_is_still_rename() {
   eq "$(ql_rollback_strategy nextcloud-db nextcloud-app 2>/dev/null)" rename "a disabled unit never revives anything"
 }
 
-# ---- the openclaw shape: capture, then remove ---------------------------------------------
+# ---- the reference-machine shape: capture, then remove ------------------------------------
 t_enabled_restart_unit_and_always_policy_takes_the_capture_path() {
   enable_restart_unit
   mk_legacy nextcloud-db always
   mk_legacy nextcloud-app always
-  eq "$(ql_rollback_strategy nextcloud-db nextcloud-app 2>/dev/null)" capture "strategy on an openclaw-like host"
+  eq "$(ql_rollback_strategy nextcloud-db nextcloud-app 2>/dev/null)" capture "strategy on a host like the reference machine"
   expect_ok app_legacy_capture "$T/bk" nextcloud-db nextcloud-app
   for c in nextcloud-app nextcloud-db; do
     [[ -s $T/bk/legacy-container/$c/meta ]] || die_t "no capture of $c"
@@ -207,7 +207,7 @@ t_the_capture_path_works_with_an_empty_suffix() {
 }
 
 # ---- dependency ordering: a --requires edge between legacy containers -------------------
-# Confirmed live on woowtechopenclaw: the legacy nextcloud-cron sidecar was created with
+# Confirmed live on the reference machine: the legacy nextcloud-cron sidecar was created with
 # --requires=nextcloud-app (podman-compose style), and app_legacy_retire's capture path
 # removed the legacy containers in LEGACY_ALL's fixed order (app, cron, db, redis) - so
 # `podman rm nextcloud-app` ran first and failed with "has dependent containers ... must be
@@ -223,7 +223,7 @@ t_retire_removes_a_dependent_container_before_the_one_it_requires() {
   mk_legacy nextcloud-cron always
   mk_legacy nextcloud-db always
   mk_legacy nextcloud-redis always
-  # The real shape, confirmed read-only on woowtechopenclaw (`podman inspect nextcloud-cron
+  # The real shape, confirmed read-only on the reference machine (`podman inspect nextcloud-cron
   # --format '{{json .Config.CreateCommand}}'`): the compose-era nextcloud-cron requires ALL
   # THREE other legacy containers, not just nextcloud-app - so a fix that only special-cased
   # "cron before app" would still have failed removing nextcloud-db or nextcloud-redis before
