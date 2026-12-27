@@ -292,20 +292,65 @@ def neigh_changes(rows):
 
 
 def cached_mac_gone(bridge, mac, until, ifmap):
-    """When the app's cached gateway MAC stopped being an address of the bridge or of one of its ports (frames to
-    it are then no longer delivered to the bridge), and whose port it was."""
-    gone_t, owner, was_local = None, None, False
+    """When the app's cached gateway MAC stopped being the bridge's own address, and whose port had it. The bridge
+    takes frames to its own address only: a port that still has the old address does not help (2 of the 6 changes
+    in run 52176430902 kept it on a port and stalled as long), so a port is not counted as reachable."""
+    gone_t, owner, was_own = None, None, False
     for row in bridge:
         if row.get('t', 0) > until:
             break
         ports = {p[2]: p[0] for p in row.get('ports', [])}
         if mac in ports:
             owner = ifmap.get(ports[mac], f'ifindex {ports[mac]}')
-        local = mac == row.get('mac') or mac in ports
-        if was_local and not local:
+        own = mac == row.get('mac')
+        if was_own and not own:
             gone_t = row['t']
-        was_local = local
+        was_own = own
     return gone_t, owner
+
+
+def lowest_port_moves(rows):
+    """Each change of the lowest MAC address among the bridge's ports (rows without ports skipped). The kernel gives
+    a bridge whose address nobody set (netavark < 1.9, not pinned) the lowest address among its ports, so every
+    change here would have moved such a bridge - whether this one moved depends on its pin."""
+    moves, last = [], None
+    for row in rows:
+        macs = [p[2] for p in row.get('ports', []) if len(p) > 2 and p[2]]
+        if not macs:
+            continue
+        low = min(macs)
+        if last is not None and low != last:
+            moves.append({'t': row['t'], 'old': last, 'new': low})
+        last = low
+    return moves
+
+
+def model_outage(changes, neigh):
+    """The corrected model: a bridge MAC change strands the app while its neighbour entry for the bridge address
+    still holds the old address (whoever's port has it), until that entry is resolved again. Returns whether the
+    model expects an outage and the times of the changes that strand the app; None without neighbour data."""
+    if not neigh:
+        return None, []
+    hits = [round(c['t'], 2) for c in changes if lladdr_at(neigh, c['t'] - 0.001) == c['old']]
+    return bool(hits), hits
+
+
+def first_ok(rows, t0, t1, ok=lambda r: bool(r.get('ok'))):
+    """The time of the first good probe within [t0, t1], or None."""
+    for row in rows:
+        if t0 <= row.get('t', 0) <= t1 and ok(row):
+            return row['t']
+    return None
+
+
+def joins(bridge, ifmap):
+    """When each container of the final port map first appears as a port of the bridge, in order."""
+    seen = {}
+    for row in bridge:
+        for port in row.get('ports', []):
+            if port and port[0] in ifmap and ifmap[port[0]] not in seen:
+                seen[ifmap[port[0]]] = row['t']
+    return sorted(seen.items(), key=lambda item: item[1])
 
 
 def lladdr_at(changes, t):
@@ -324,19 +369,35 @@ def cmd_analyze(args):
         m = json.load(handle)
     t0 = m.get('t_step_start') or m.get('t_monitor_start')
     t1 = m.get('t_monitor_end') or now()
+    ifmap_after = read_ifmap(os.path.join(d, 'ifmap-after.txt'))
     ifmap = read_ifmap(os.path.join(d, 'ifmap-before.txt'))
-    ifmap.update(read_ifmap(os.path.join(d, 'ifmap-after.txt')))
+    ifmap.update(ifmap_after)
     status = load_jsonl(os.path.join(d, 'status.jsonl'))
     st_w = windows(status, t0, t1)
     stall_w = [w for w in st_w if any(k in ('timeout', '500', '502', '503', '504') for k in w['errors'])]
-    dns_app_w = windows(load_jsonl(os.path.join(d, 'dns-app.jsonl')), t0, t1)
+    dns_app = load_jsonl(os.path.join(d, 'dns-app.jsonl'))
+    dns_app_w = windows(dns_app, t0, t1)
     dns_ns_w = windows(load_jsonl(os.path.join(d, 'dns-ns.jsonl')), t0, t1)
     occ_rows = load_jsonl(os.path.join(d, 'occ.jsonl'))
-    occ_w = windows(occ_rows, t0, t1, ok=lambda r: r.get('rc') == 0)
+    occ_ok = lambda r: r.get('rc') == 0  # noqa: E731
+    occ_w = windows(occ_rows, t0, t1, ok=occ_ok)
     occ_fail = [r for r in occ_rows if t0 <= r.get('t', 0) <= t1 and r.get('rc') != 0]
     bridge = load_jsonl(os.path.join(d, 'bridge.jsonl'))
     changes = mac_changes(bridge, ifmap)
-    neigh = neigh_changes(load_jsonl(os.path.join(d, 'neigh-app.jsonl')))
+    neigh_rows = load_jsonl(os.path.join(d, 'neigh-app.jsonl'))
+    neigh = neigh_changes(neigh_rows)
+    moves = lowest_port_moves(bridge)
+    model_expects, model_hits = model_outage(changes, neigh)
+    # After a start of the whole stack (a fresh install, a full start) the first probes fail until it is up: what
+    # counts there is an outage after the first good answer.
+    up = {}
+    for key, rows, ok in (('status', status, lambda r: bool(r.get('ok'))), ('dns_app', dns_app, lambda r: bool(r.get('ok'))),
+                          ('occ', occ_rows, occ_ok)):
+        t_ok = first_ok(rows, t0, t1, ok)
+        up[key] = {'first_ok_s': round(t_ok - t0, 2) if t_ok else None,
+                   **summarize(windows(rows, t_ok, t1, ok) if t_ok else [])}
+    joined = joins(bridge, ifmap_after)
+    app_join_t = dict(joined).get('nextcloud-app')
     correlation = []
     for w in dns_app_w:
         if w['seconds'] < 2:
@@ -365,15 +426,27 @@ def cmd_analyze(args):
         'app_restarted': m.get('app_id_before') != m.get('app_id_after'),
         'bridge_assign_type_before': m.get('assign_before'), 'bridge_assign_type_after': m.get('assign_after'),
         'bridge_mac_before': m.get('mac_before'), 'bridge_mac_after': m.get('mac_after'),
-        'mac_changes': changes, 'expect_outage': m.get('expect_outage'),
+        'mac_changes': changes,
+        # the mechanism phase's guess before a restart (does the port with the app's cached address leave?); wrong
+        # in 2 of 12 actions of run 52176430902: a lower address joining strands the app too
+        'expect_outage_owner_heuristic': m.get('expect_outage'),
+        # the corrected model, applied to what happened: a change while the app caches the old address
+        'model_outage_expected': model_expects, 'model_outage_change_times': model_hits,
+        'outage_measured': (bool(dns_app_w) and max(w['seconds'] for w in dns_app_w) >= 2) if dns_app else None,
+        # each change of the lowest port address: a bridge left to the kernel would have moved
+        'would_move_unpinned': len(moves), 'lowest_port_moves': moves[:20],
+        'joins_s': [[name, round(t - t0, 2)] for name, t in joined],
+        'mac_changes_after_app_join': [c for c in changes if app_join_t and c['t'] >= app_join_t],
         'app_neigh_lladdr_before': m.get('cached_before'), 'cached_owner_before': m.get('cached_owner'),
         'status': summarize(st_w), 'status_stall': summarize(stall_w), 'status_windows': st_w[:20],
         'dns_app': summarize(dns_app_w), 'dns_app_windows': dns_app_w[:20],
         'dns_rootless_netns': summarize(dns_ns_w), 'occ': summarize(occ_w), 'occ_failures': len(occ_fail),
         'occ_failure_example': ({'rc': occ_fail[0].get('rc'), 'stdout': occ_fail[0].get('stdout', [])[:4],
                                  'stderr': occ_fail[0].get('stderr', [])[:4]} if occ_fail else None),
+        'after_up': up,
         'app_neigh_changes': neigh[:60], 'correlation': correlation,
-        'probes': {'status': len(status), 'bridge_rows': len(bridge)},
+        'probes': {'status': len(status), 'bridge_rows': len(bridge), 'dns_app': len(dns_app),
+                   'neigh_rows': len(neigh_rows), 'occ': len(occ_rows)},
     }
     with open(os.path.join(d, 'analysis.json'), 'w') as handle:
         json.dump(result, handle, indent=1)
@@ -383,9 +456,11 @@ def cmd_analyze(args):
 def one_line(r):
     mc = len(r['mac_changes'])
     return (f"{r['label']}: rc {r['install_rc']}{' SILENT' if r['silent_failure'] else ''}, restarted [{r['restarted']}]"
-            f", bridge MAC changes {mc}, status.php down max {r['status']['max_s']} s"
+            f", bridge MAC changes {mc} (an unpinned bridge would have moved {r['would_move_unpinned']} time(s))"
+            f", status.php down max {r['status']['max_s']} s"
             f" (stall {r['status_stall']['max_s']} s), app DNS outage max {r['dns_app']['max_s']} s"
-            f" (rootless netns {r['dns_rootless_netns']['max_s']} s), occ status failures {r['occ_failures']}")
+            f" (rootless netns {r['dns_rootless_netns']['max_s']} s), occ status failures {r['occ_failures']}"
+            f", outage expected by the model: {r['model_outage_expected']}, measured: {r['outage_measured']}")
 
 
 def cmd_aggregate(args):
@@ -393,12 +468,14 @@ def cmd_aggregate(args):
     for path in sorted(glob.glob(os.path.join(args.dir, '**', 'analysis.json'), recursive=True)):
         with open(path) as handle:
             rows.append(json.load(handle))
-    lines = ['| sample | rc | silent | restarted | bridge MAC changes | status.php down max / total s | stall max s'
-             ' | app DNS outage max s | rootless-netns DNS outage max s | occ status failures | step s |',
-             '|---|---|---|---|---|---|---|---|---|---|---|']
+    lines = ['| sample | rc | silent | restarted | bridge MAC changes | unpinned would move | status.php down max /'
+             ' total s | stall max s | app DNS outage max s | rootless-netns DNS outage max s | occ status failures'
+             ' | step s |',
+             '|---|---|---|---|---|---|---|---|---|---|---|---|']
     for r in rows:
         lines.append(f"| {r['label']} | {r['install_rc']} | {'yes' if r['silent_failure'] else 'no'} | {r['restarted']}"
-                     f" | {len(r['mac_changes'])} | {r['status']['max_s']} / {r['status']['total_s']}"
+                     f" | {len(r['mac_changes'])} | {r.get('would_move_unpinned', '-')}"
+                     f" | {r['status']['max_s']} / {r['status']['total_s']}"
                      f" | {r['status_stall']['max_s']} | {r['dns_app']['max_s']} | {r['dns_rootless_netns']['max_s']}"
                      f" | {r['occ_failures']} | {r['step_seconds']} |")
     with open(os.path.join(args.dir, 'samples.json'), 'w') as handle:

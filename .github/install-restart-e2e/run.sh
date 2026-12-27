@@ -20,8 +20,9 @@
 #                             after          this checkout
 #                             after-over-284266a  this checkout, after 284266a ran over that 19a7609 (step 3 as it
 #                                            is; it may stop silently): it restarts the gateway only
-#   mechanism <count>       single restarts of the gateway or office, with the outage predicted beforehand from the
-#                           app's cached gateway MAC address: is it the address of a port that leaves?
+#   mechanism <count>       single restarts of the gateway or office; the guess beforehand (does the port with the
+#                           app's cached gateway address leave?) is a heuristic: the analysis applies the corrected
+#                           model (any bridge address change while the app caches the old address strands it)
 #   macopt                  does podman 4.9.3 / netavark 1.4.0 take a MAC address in a network definition?
 #   negative                a stale (permanent) neighbour entry in the app, what a bridge MAC change leaves behind:
 #                           app_occ_retry with a 5 s bound must fail and print occ's error; the default bound and
@@ -632,7 +633,9 @@ phase_mechanism() { # phase_mechanism <count>
       nextcloud-office) unit=nextcloud-office.service expect=yes ;; # restarts the gateway too (Requires=)
       *) unit=nextcloud-gateway.service expect=no ;;
     esac
-    say "mechanism $i: the app caches $cached for the bridge address (port of $owner); restarting $unit; outage expected: $expect"
+    # expect: the owner-leaves heuristic (an outage if the port with the app's cached address leaves). It misses a
+    # lower address joining (2 of 12 in run 52176430902); the analysis applies the corrected model afterwards.
+    say "mechanism $i: the app caches $cached for the bridge address (port of $owner); restarting $unit; owner-leaves heuristic: $expect"
     t_mon=$(stamp)
     start_monitors "$d"
     sleep 5
@@ -648,7 +651,7 @@ phase_mechanism() { # phase_mechanism <count>
       cached_before="$cached" cached_owner="$owner" t_monitor_start="$t_mon" t_step_start="$t_start" \
       t_step_end="$t_end" t_monitor_end="$t_monend" mac_before="none" mac_after="$(bridge_mac)"
     line=$(nw analyze "$d" 2>&1) || line="analysis failed: $line"
-    info "mechanism-$i" "restart $unit with the app caching the MAC of $owner's port; outage expected: $expect" "$line"
+    info "mechanism-$i" "restart $unit with the app caching the MAC of $owner's port; owner-leaves heuristic: $expect" "$line"
     settle "$d/settle.log" || true
   done
 }
