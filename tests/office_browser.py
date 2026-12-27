@@ -152,6 +152,27 @@ def wait_for_saved_text(dav: Dav, text: str, timeout: float) -> float:
             raise AssertionError(f"Office edit did not reach Nextcloud WebDAV within {timeout:.0f} s of saving ({last})")
 
 
+def delete_document(dav: Dav, quiet: bool) -> None:
+    """Remove the test document; Collabora can hold its lock (423) for a moment after the browser closed.
+    quiet: the test already failed, so a cleanup error is printed and that failure stays the result."""
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            with dav.request("DELETE") as response:
+                print("cleanup:", response.status)
+            return
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return
+            if error.code == 423 and time.monotonic() < deadline:
+                time.sleep(3)
+                continue
+            if not quiet:
+                raise
+            print(f"cleanup: the test document was not deleted (HTTP {error.code})", file=sys.stderr)
+            return
+
+
 def main():
     base = (os.environ.get("NEXTCLOUD_TEST_URL") or configured_public_url()).rstrip("/")
     user = os.environ.get("NEXTCLOUD_TEST_USER", "admin")
@@ -160,6 +181,7 @@ def main():
     dav = Dav(base, user, password, name)
     with dav.request("PUT", make_odt()) as response:
         assert response.status in (201, 204)
+    passed = False
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -215,13 +237,9 @@ def main():
                 raise
             print("Collabora opened, edited, and saved ODT through WOPI")
             browser.close()
+        passed = True
     finally:
-        try:
-            with dav.request("DELETE") as response:
-                print("cleanup:", response.status)
-        except urllib.error.HTTPError as error:
-            if error.code != 404:
-                raise
+        delete_document(dav, quiet=not passed)
 
 
 if __name__ == "__main__":

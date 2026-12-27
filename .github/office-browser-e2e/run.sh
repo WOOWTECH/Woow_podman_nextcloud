@@ -14,7 +14,8 @@
 #   restart                 nextcloud.target stopped (every container gone) and started again; smoke test
 #   original <label>        the test as it was at 284266a, for the record (expected to fail; not a gate)
 #   negative-save <label>   the gateway refuses WOPI PutFile: the test must fail at its save check
-#   negative-edit <label>   richdocuments lets only an empty group edit: the test must fail without an edit
+#   negative-edit <label>   richdocuments lets only an empty group edit, the test runs as a user who is no
+#                           admin: it must fail without an edit
 #   final                   images, unit states, logs, scrub (generated passwords, WOPI tokens), summary
 #
 # Results go to $E2E_WORK/results (uploaded after the scrub). The run's generated throwaway passwords stay in
@@ -191,6 +192,20 @@ edit_groups_is() { # edit_groups_is <value>: richdocuments' edit_groups ('' = no
   got=$(occ config:app:get richdocuments edit_groups 2>/dev/null || true)
   printf "edit_groups '%s' (want '%s')\n" "$got" "$1"
   [[ $got == "$1" ]]
+}
+viewer_may_not_edit() { # ci-viewer's groups: neither admin nor ci-office-editors
+  local groups
+  groups=$(occ user:info ci-viewer --output=json 2>/dev/null |
+    python3 -I -c 'import json, sys; print(" ".join(json.load(sys.stdin).get("groups", [])))') || return 1
+  printf "ci-viewer groups: '%s'\n" "$groups"
+  [[ " $groups " != *' admin '* && " $groups " != *' ci-office-editors '* ]]
+}
+viewer_gone() {
+  if occ user:info ci-viewer >/dev/null 2>&1; then
+    echo 'ci-viewer still exists'
+    return 1
+  fi
+  echo 'ci-viewer does not exist'
 }
 fault_refuses_post() { # the fault location refuses a POST on a WOPI contents path with nginx's own 403
   local out code
@@ -480,22 +495,31 @@ PY
 phase_negative_edit() {
   local label=${1:?negative-edit needs a label} log rc
   log=$RES/negative-edit-$label.log
-  say 'fault: richdocuments lets only the empty group ci-office-editors edit, so the user may only view'
+  say 'fault: richdocuments lets only the empty group ci-office-editors edit; the test runs as ci-viewer, no admin'
+  # richdocuments always lets admins edit (edit_groups does not apply to them), so this case needs another user. The
+  # test reads its password from the admin secret: ci-viewer gets that same throwaway password (masked at generation).
   occ group:add ci-office-editors >/dev/null
   occ config:app:set richdocuments edit_groups --value ci-office-editors >/dev/null
+  OC_PASS=$(<"$PRIV/admin-password") podman exec -e OC_PASS -u www-data nextcloud-app \
+    php occ user:add --password-from-env --display-name 'CI viewer' ci-viewer >/dev/null
   check negative-edit 'edit_groups is the empty group' edit_groups_is ci-office-editors
+  check negative-edit 'ci-viewer is neither an admin nor in ci-office-editors' viewer_may_not_edit
   gate negative-edit
-  say "tests/office_browser.py with editing refused ($label): it must fail without an edit"
+  say "tests/office_browser.py as ci-viewer with editing refused ($label): it must fail without an edit"
+  export NEXTCLOUD_TEST_USER=ci-viewer
   if run_test "$log" "$REPO/tests/office_browser.py"; then rc=0; else rc=$?; fi
+  unset NEXTCLOUD_TEST_USER
   cat "$log"
-  say 'fault removed: edit_groups unset, the group deleted'
+  say 'fault removed: edit_groups unset, the group and ci-viewer deleted'
   occ config:app:delete richdocuments edit_groups >/dev/null
   occ group:delete ci-office-editors >/dev/null
+  occ user:delete ci-viewer >/dev/null
   check negative-edit 'the test failed' exit_is "$rc" nonzero
   check negative-edit 'with an assertion of the editor steps' log_has "$log" 'AssertionError'
   check negative-edit 'no edit reached the document' log_lacks "$log" 'edited: the status bar shows'
   check negative-edit 'without reporting a saved edit' log_lacks "$log" "$SUCCESS_LINE"
   check negative-edit 'edit_groups is unset again' edit_groups_is ''
+  check negative-edit 'ci-viewer is gone' viewer_gone
   info negative-edit 'steps' "$(test_steps "$log")"
   gate negative-edit
 }
