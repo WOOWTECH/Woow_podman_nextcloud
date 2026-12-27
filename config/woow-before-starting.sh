@@ -15,15 +15,17 @@
 # Nextcloud down. Such a run is logged and skipped; the next start tries again.
 #
 #   WOOW_DEFAULT_PHONE_REGION   config.php default_phone_region: an ISO 3166-1 alpha-2 country code
-#                               in capitals (TW, JP, US). Empty or unset: not managed here, whatever
+#                               (TW, JP, US). Lower case is written in capitals, as the PaaS service
+#                               settings do (tw -> TW). Empty or unset: not managed here, whatever
 #                               config.php says stays.
 occ() { php /var/www/html/occ "$@"; }
 
-region=${WOOW_DEFAULT_PHONE_REGION:-}
+# Only the 26 ASCII letters are mapped (listed, not a range: no locale decides what a letter is).
+region=$(printf '%s' "${WOOW_DEFAULT_PHONE_REGION:-}" | tr abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ)
 case $region in
   '') ;;
   *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ]* | ? | ???*)
-    echo "woow-settings: WOOW_DEFAULT_PHONE_REGION must be two capital letters (for example TW); ignored"
+    echo "woow-settings: WOOW_DEFAULT_PHONE_REGION must be two letters (for example TW); ignored"
     ;;
   *)
     current=$(occ config:system:get default_phone_region 2>/dev/null) || current=''
