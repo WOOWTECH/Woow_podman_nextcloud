@@ -18,6 +18,8 @@
 #                             before         284266a                (maint/image-v1 without this fix)
 #                             pinned-before  284266a, the bridge pinned first with this branch's app_pin_bridge_mac
 #                             after          this checkout
+#                             after-over-284266a  this checkout, after 284266a ran over that 19a7609 (step 3 as it
+#                                            is; it may stop silently): it restarts the gateway only
 #   mechanism <count>       single restarts of the gateway or office, with the outage predicted beforehand from the
 #                           app's cached gateway MAC address: is it the address of a port that leaves?
 #   macopt                  does podman 4.9.3 / netavark 1.4.0 take a MAC address in a network definition?
@@ -515,14 +517,30 @@ sample() { # sample <kind> <n>
   mkdir -p "$dir"
   case $kind in
     before | pinned-before) tree=$T284 ;;
-    after) tree=$REPO ;;
+    after | after-over-284266a) tree=$REPO ;;
     *) echo "unknown sample kind $kind" >&2; return 2 ;;
   esac
-  say "sample $label: install.sh of $(tree_label "$tree") over 19a7609 (restarts nextcloud-office and nextcloud-gateway)"
+  if [[ $kind == after-over-284266a ]]; then
+    say "sample $label: 284266a over 19a7609 (step 3 as it is), then install.sh of $(tree_label "$tree") over that"
+  else
+    say "sample $label: install.sh of $(tree_label "$tree") over 19a7609 (restarts nextcloud-office and nextcloud-gateway)"
+  fi
   if ! reset_to_base "$dir"; then
     info "sample-$label" 'reset to 19a7609 failed; sample not counted' "$(tail -n 20 "$dir"/reset*.log)"
     echo "$label" >>"$WORK/skipped-samples"
     return 0
+  fi
+  if [[ $kind == after-over-284266a ]]; then
+    # The device as step 3 leaves it today: 284266a's units applied and office and gateway restarted, its
+    # install.sh finished or stopped silently by a stall. Either way this checkout's install.sh comes next.
+    if (cd "$T284" && scripts/install.sh) >"$dir/pre-284266a.log" 2>&1; then rc=0; else rc=$?; fi
+    echo "284266a install.sh over 19a7609: exit code $rc" >>"$dir/reset.log"
+    info "sample-$label" "first 284266a over 19a7609: exit code $rc" "$(tail -n 4 "$dir/pre-284266a.log")"
+    if ! settle "$dir/reset.log"; then
+      info "sample-$label" 'the stack did not settle after 284266a; sample not counted' "$(tail -n 20 "$dir/reset.log")"
+      echo "$label" >>"$WORK/skipped-samples"
+      return 0
+    fi
   fi
   facts "$dir" before
   if [[ $kind == pinned-before ]]; then
@@ -564,6 +582,15 @@ sample() { # sample <kind> <n>
         field_is "$a" "r['restarted']" 'nextcloud-office.service nextcloud-gateway.service'
       check "sample-$label" 'the app container was not restarted' field_is "$a" "r['app_restarted']" False
       check "sample-$label" 'install.sh pinned the bridge before the restarts' pin_before_restart "$dir/install.log"
+      check "sample-$label" 'the bridge kept its MAC address' field_is "$a" "len(r['mac_changes'])" 0
+      check "sample-$label" 'status.php down at most 60 s (update path bound)' field_at_most "$a" "r['status']['max_s']" 60
+      ;;
+    after-over-284266a)
+      check "sample-$label" 'install.sh exited 0' exit_is "$rc" 0
+      check "sample-$label" 'restarted nextcloud-gateway only (the one unit this checkout changes against 284266a)' \
+        field_is "$a" "r['restarted']" 'nextcloud-gateway.service'
+      check "sample-$label" 'the app container was not restarted' field_is "$a" "r['app_restarted']" False
+      check "sample-$label" 'install.sh pinned the bridge before the restart' pin_before_restart "$dir/install.log"
       check "sample-$label" 'the bridge kept its MAC address' field_is "$a" "len(r['mac_changes'])" 0
       check "sample-$label" 'status.php down at most 60 s (update path bound)' field_at_most "$a" "r['status']['max_s']" 60
       ;;

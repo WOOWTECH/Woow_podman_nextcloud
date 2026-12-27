@@ -7,11 +7,14 @@
 #   after:  this checkout
 #   negative: this checkout once, then forced stalls (app_occ_retry's bounded failure with occ's error, the default
 #           bound and install.sh riding a stall out), then backup, cold backup, restore and upgrade
+#   over284: 284266a over 19a7609 first (step 3 as it is; it may fail), then this checkout over that: a device that
+#           runs step 3 again with this fix
 # The bridge, the app's neighbour entry, DNS from the app and from the rootless network namespace, status.php and
 # occ status are watched throughout. Generated throwaway passwords only (masked); the artifacts hold logs and JSON
 # results (scrubbed), kept 7 days. Markers in the head commit message skip what an earlier run already showed:
-# [skip before] the before jobs (they do not depend on this branch's scripts), [negative only] the after jobs and
-# the lifecycle step. See .github/install-restart-e2e/run.sh.
+# [skip before], [skip after], [skip negative] and [skip over284] skip those jobs (the before jobs do not depend on
+# this branch's scripts); [negative only] skips the after and over284 jobs and the lifecycle step.
+# See .github/install-restart-e2e/run.sh.
 name: install-restart-e2e
 
 on:
@@ -115,7 +118,7 @@ jobs:
 
   after:
     name: after ${{ matrix.runner }} - this branch over 19a7609
-    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[negative only]') }}
+    if: ${{ github.event_name != 'push' || !(contains(github.event.head_commit.message, '[negative only]') || contains(github.event.head_commit.message, '[skip after]')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     strategy:
@@ -165,6 +168,7 @@ jobs:
 
   negative:
     name: negative - forced stalls, then backup, restore and upgrade
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip negative]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -217,6 +221,56 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: restart-e2e-negative
+          path: ${{ runner.temp }}/restart-e2e/results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  over284:
+    name: over284 ${{ matrix.runner }} - this branch over 284266a (284266a over 19a7609 first)
+    if: ${{ github.event_name != 'push' || !(contains(github.event.head_commit.message, '[negative only]') || contains(github.event.head_commit.message, '[skip over284]')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scratch directory of the run
+        run: echo "E2E_WORK=$RUNNER_TEMP/restart-e2e" >> "$GITHUB_ENV"
+      - name: Prepare the runner (packages, LAN-like address, registry mirror)
+        timeout-minutes: 15
+        run: bash .github/install-restart-e2e/run.sh prep
+      - name: Rootless Podman + systemd --user with linger
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh userenv
+      - name: Public images by digest
+        timeout-minutes: 30
+        run: bash .github/install-restart-e2e/run.sh images
+      - name: The 19a7609 and 284266a trees
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh trees
+      - name: Fresh install of 19a7609
+        id: base
+        timeout-minutes: 45
+        run: bash .github/install-restart-e2e/run.sh base
+      - name: 284266a over 19a7609, then this checkout over it, 3 times (each on a new 19a7609 bridge)
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 75
+        run: bash .github/install-restart-e2e/run.sh samples after-over-284266a 3
+      - name: Collect, scrub and summarize
+        id: final
+        if: always()
+        timeout-minutes: 10
+        run: bash .github/install-restart-e2e/run.sh final
+      - name: Keep the results (logs and JSON only, scrubbed)
+        if: always() && steps.final.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restart-e2e-over284-${{ matrix.runner }}
           path: ${{ runner.temp }}/restart-e2e/results/
           retention-days: 7
           if-no-files-found: warn
