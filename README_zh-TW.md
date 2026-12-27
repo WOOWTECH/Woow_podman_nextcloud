@@ -93,6 +93,14 @@ podman secret inspect --showsecret nextcloud-admin-password
 [映像檔支援的環境變數](https://github.com/nextcloud/docker#environment-variables)都能用。
 改完之後重新執行 `scripts/install.sh`，它只會重啟真的有變動的 unit。
 
+`install.sh`（以及 `upgrade.sh`、`restore.sh`、`backup.sh --cold`）重啟堆疊的一部分之後，會等到
+app 連續兩次回應 `status.php` 和 `occ status` 才繼續；必須成功的 `occ` 呼叫最多重試
+`NEXTCLOUD_OCC_RETRY_S` 秒（180）：還是失敗就帶著 occ 自己的輸出停下來，絕不會悄悄結束。
+任何東西重啟之前，腳本會先把 `nextcloud-network` 這個 bridge 的 MAC 位址固定下來，gateway 的
+unit 每次啟動時也會做一次。netavark 1.9 以前（Ubuntu 24.04 內附 1.4.0）讓核心把 rootless bridge
+的位址設成所有連接埠裡最小的 MAC，所以有容器離開網路時，bridge 可能換成另一個位址；還在執行
+的容器就會有 20 到 50 秒查不到名稱（aardvark-dns 在 bridge 上回應）。
+
 | 鍵 | 預設值 | 意義 |
 |---|---|---|
 | `HOST_BIND` | `127.0.0.1` | 發布位址。`0.0.0.0` 代表對所有介面開放 |
@@ -335,6 +343,7 @@ occ config:system:get trusted_domains                 # 依索引刪掉已經沒
 | 背景工作停住 | `systemctl --user list-timers nextcloud-cron.timer`，再看 `journalctl --user -u nextcloud-cron.service` |
 | 重開機後堆疊沒有回來 | linger 沒開：`sudo loginctl enable-linger $USER` |
 | `occ config:system:get dbhost` 顯示 `127.0.0.1` | 沿用的站台這樣是正常的：unit 的 `NC_dbhost` 會覆寫它，而且永遠不會寫回檔案 |
+| 重啟某個容器後，app 有 20 到 50 秒完全沒有回應；`occ` 出現 *Temporary failure in name resolution* | `nextcloud-network` 的 bridge 換了 MAC 位址（netavark 1.9 以前）。再跑一次 `scripts/install.sh`：它會把位址固定下來（記錄裡有 *bridge podmanN keeps the MAC address …*） |
 
 ## Docker Compose
 

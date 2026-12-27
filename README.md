@@ -98,6 +98,16 @@ Options: `--db-password-file F` and `--admin-password-file F` (first install onl
 [image's environment variables](https://github.com/nextcloud/docker#environment-variables)
 work. Re-run `scripts/install.sh` after an edit: it restarts only what changed.
 
+After it restarts a part of the stack, `install.sh` (like `upgrade.sh`, `restore.sh` and
+`backup.sh --cold`) waits until the app answers `status.php` and `occ status` twice in a row,
+and an `occ` call that must succeed is retried for up to `NEXTCLOUD_OCC_RETRY_S` seconds (180):
+one that still fails stops the script with occ's own output, never silently. Before anything
+restarts, the scripts fix the MAC address of the `nextcloud-network` bridge, and the gateway
+unit does the same at every start. netavark before 1.9 (Ubuntu 24.04 ships 1.4.0) lets the
+kernel give a rootless bridge the lowest MAC address among its ports, so a container that
+leaves the network can move the bridge to another address; the containers that keep running
+then fail their name lookups (aardvark-dns answers on the bridge) for 20 to 50 s.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `HOST_BIND` | `127.0.0.1` | publish address. `0.0.0.0` exposes Nextcloud on every interface |
@@ -390,6 +400,7 @@ occ config:system:get trusted_domains                 # drop any stale entry by 
 | background jobs stop advancing | `systemctl --user list-timers nextcloud-cron.timer`, then `journalctl --user -u nextcloud-cron.service` |
 | the stack does not come back after a reboot | linger is off: `sudo loginctl enable-linger $USER` |
 | `occ config:system:get dbhost` says `127.0.0.1` | harmless on an adopted instance: the unit's `NC_dbhost` overrides it and is never written back |
+| after a container restart the app answers nothing for 20 to 50 s; `occ` fails with *Temporary failure in name resolution* | the `nextcloud-network` bridge moved to another MAC address (netavark < 1.9). Re-run `scripts/install.sh`: it fixes the address (log line *bridge podmanN keeps the MAC address …*) |
 
 ## Docker Compose
 
