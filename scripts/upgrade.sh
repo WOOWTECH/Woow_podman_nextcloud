@@ -14,8 +14,8 @@
 #     ~/backups/nextcloud/upgrade-<timestamp>/: the dump, the roles, config, the html
 #     directory and the database directory. The user files are not touched by an upgrade.
 #  4. installs the new unit and starts it; the entrypoint rsyncs the release and runs
-#     `occ upgrade`, so it polls status.php for up to 30 minutes instead of trusting a
-#     start timeout. Then the post-upgrade occ tasks, each retried within
+#     `occ upgrade`, so it polls status.php (and occ status) for up to 30 minutes instead of
+#     trusting a start timeout. Then the post-upgrade occ tasks, each retried within
 #     NEXTCLOUD_OCC_RETRY_S seconds (180), and tests/smoke.sh.
 #  5. on failure: stop, put the previous units, html directory and database directory back,
 #     start, leave maintenance mode, smoke, exit 1
@@ -97,7 +97,7 @@ mapfile -t units < <(app_units)
 systemctl --user restart nextcloud-app.service || ok=0
 if ((ok)); then
   ql_info "waiting for the entrypoint to rsync $tgt and run occ upgrade (up to 30 min)"
-  app_wait_status 1800 "$tgt" || ok=0
+  app_wait_ready 1800 "$tgt" || ok=0
 fi
 if ((ok)); then
   # occ calls retried within OCC_RETRY_S; a failure shows occ's own output
@@ -110,6 +110,7 @@ if ((ok)); then
   ((!repair)) || app_occ_retry "$OCC_RETRY_S" maintenance:repair --include-expensive >/dev/null || ql_warn "occ maintenance:repair failed (what it printed is above)"
   ql_apply_units "$APP" "${units[@]}"
   app_env_record
+  app_wait_ready 900 || ok=0
   "$REPO/tests/smoke.sh" --timeout 900 || ok=0
 fi
 if ((ok)); then
@@ -138,7 +139,7 @@ if ((version_change)); then
 fi
 ql_apply_units "$APP" "${units[@]}"
 app_env_record
-app_wait_status 900 || ql_die "the rolled-back Nextcloud did not come back"
+app_wait_ready 900 || ql_die "the rolled-back Nextcloud did not come back"
 app_occ_retry "$OCC_RETRY_S" maintenance:mode --off >/dev/null || ql_warn "could not leave maintenance mode (what occ printed is above)"
 "$REPO/tests/smoke.sh" --timeout 900 || ql_die "the rolled-back stack failed its smoke test"
 ql_cleanup_clear rollback

@@ -54,7 +54,7 @@ finish() {
   local rc=$?
   if ((stopped)); then
     systemctl --user start "$TARGET" || ql_warn "could not start $TARGET again"
-    app_wait_status 900 || ql_warn "Nextcloud did not come back; check it before leaving"
+    app_wait_ready 900 || ql_warn "Nextcloud did not come back; check it before leaving"
     stopped=0
   fi
   if ((maint)); then
@@ -103,7 +103,7 @@ if ((cold)); then
   ql_backup_dir "$postgres_dir" "$dest/postgres-dir.tgz" >/dev/null
   systemctl --user start "$TARGET"
   stopped=0
-  app_wait_status 900 || ql_warn "Nextcloud did not come back within 900s"
+  app_wait_ready 900 || ql_warn "Nextcloud did not come back within 900s"
 fi
 
 app_write_checksums "$dest"

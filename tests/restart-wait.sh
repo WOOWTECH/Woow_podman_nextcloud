@@ -4,6 +4,7 @@
 #   app_retry / app_occ_retry   an occ call that must succeed is retried within a bound and,
 #                               when it still fails, what occ printed is shown - its standard
 #                               output too, where occ reports an unhandled exception
+#   app_wait_ready              after a restart, status.php and occ status on two checks in a row
 # and the places that use them (install.sh, configure-office.sh, the other scripts).
 #
 # podman, curl and ip are doubles written into each test's own bin directory, first on PATH:
@@ -162,7 +163,52 @@ t_retry_bound_comes_from_the_environment_and_is_validated() {
   eq "$(NEXTCLOUD_OCC_RETRY_S='1;x' bash -c '. "$1/scripts/lib/quadlet-lib.sh"; REPO=$1; . "$1/scripts/app.sh"; echo "$OCC_RETRY_S"' _ "$REPO")" 180 "a value that is no number"
 }
 
+# ---- app_wait_ready -----------------------------------------------------------------------------
+t_wait_ready_needs_two_good_checks() {
+  status_plan up
+  occ_plan '0|installed: true|'
+  local rc=0
+  app_wait_ready 30 2>"$T/err" || rc=$?
+  eq "$rc" 0 "exit code"
+  eq "$(count "$FAKE_STATE/occ.calls")" 2 "occ status calls"
+  has "$(<"$T/err")" 'status.php: version 35.0.1, maintenance false; occ status runs (two checks in a row'
+}
 # What the update path saw: status.php answers once right after the restart, then the app stalls.
+t_wait_ready_catches_a_stall_after_the_first_answer() {
+  status_plan up up down up
+  occ_plan '0|ok|' "1|$EXC|" '0|ok|'
+  local rc=0
+  app_wait_ready 30 2>/dev/null || rc=$?
+  eq "$rc" 0 "exit code"
+  # good (1), occ fails (0), no answer (0), good (1), good (2)
+  eq "$(count "$FAKE_STATE/curl.calls")" 5 "status.php checks"
+  eq "$(count "$FAKE_STATE/occ.calls")" 4 "occ status runs only after status.php answered"
+}
+t_wait_ready_waits_for_a_pending_upgrade_and_a_version() {
+  status_plan upgrade upgrade up
+  occ_plan '0|ok|'
+  local rc=0
+  app_wait_ready 30 35.0.1 2>/dev/null || rc=$?
+  eq "$rc" 0 "exit code"
+  eq "$(count "$FAKE_STATE/curl.calls")" 4 "two checks while the upgrade was pending"
+  : >"$FAKE_STATE/curl.calls"
+  status_plan up
+  rc=0
+  app_wait_ready 1 36.0.0 2>"$T/err" || rc=$?
+  eq "$rc" 1 "another version never counts"
+  has "$(<"$T/err")" '"versionstring":"35.0.1"'
+}
+t_wait_ready_times_out_with_what_occ_printed() {
+  status_plan up
+  occ_plan "1|$EXC\\n$DNS|"
+  local rc=0 started=$SECONDS
+  app_wait_ready 1 2>"$T/err" || rc=$?
+  eq "$rc" 1 "exit code"
+  has "$(<"$T/err")" "$DNS"
+  has "$(<"$T/err")" 'did not answer status.php and occ status twice in a row within 1s'
+  ((SECONDS - started <= 5)) || die_t "the 1 s timeout took $((SECONDS - started)) s"
+}
+
 # ---- where the helpers are used -------------------------------------------------------------------
 # occ calls that discard their output without app_occ_retry, by file: each one is a documented best effort
 # (or a probe inside a retried step), never a step that must succeed.
@@ -177,6 +223,22 @@ t_no_occ_call_discards_its_output_unretried() {
     'scripts/upgrade.sh: app_occ maintenance:mode --on >/dev/null 2>&1 || ql_warn "could not switch maintenance mode on before the restart; the entrypoint does it too"')
   eq "$got" "$want" "occ calls with discarded output and no retry"
 }
+t_install_waits_after_it_restarts() {
+  local apply wait
+  apply=$(grep -n '^ql_apply_units ' "$REPO/scripts/install.sh" | cut -d: -f1)
+  wait=$(grep -n '^app_wait_ready ' "$REPO/scripts/install.sh" | cut -d: -f1)
+  [[ -n $apply && -n $wait ]] || die_t "apply [$apply], wait [$wait]"
+  ((apply < wait)) || die_t "order: apply $apply, wait $wait"
+  lacks "$(sed -n "${apply},\$p" "$REPO/scripts/install.sh")" 'app_wait_status' "after the restarts"
+}
+t_scripts_that_restart_wait_until_the_app_answers() {
+  local f
+  for f in restore.sh upgrade.sh backup.sh; do
+    grep -q 'app_wait_ready' "$REPO/scripts/$f" || die_t "$f does not wait with app_wait_ready"
+    if grep -n 'app_wait_status' "$REPO/scripts/$f"; then die_t "$f still waits on status.php alone"; fi
+  done
+}
+
 run() {
   local t=$1 log rc
   [[ -z $FILTER || $t == *"$FILTER"* ]] || return 0

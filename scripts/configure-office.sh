@@ -8,7 +8,7 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$REPO/scripts/lib/quadlet-lib.sh"
 . "$REPO/scripts/app.sh"
 ql_env_load "$ENV_FILE"
-app_wait_status 900 || ql_die "Nextcloud is not ready for Office configuration"
+app_wait_ready 900 || ql_die "Nextcloud is not ready for Office configuration"
 
 discovery_url="$(app_base_url)/hosting/discovery"
 ready=0

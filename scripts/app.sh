@@ -296,6 +296,53 @@ app_occ_retry() {
   app_retry "$bound" "occ $*" app_occ "$@"
 }
 
+# app_ready [version]: status.php reports an installed instance, no pending database upgrade and (optionally) this
+# version, and `occ status` runs: a PHP process of its own that connects to PostgreSQL and Redis by their names,
+# which is what fails while the app's name lookups time out. What failed is left in APP_READY_OUT, the status.php
+# answer in APP_READY_JSON.
+APP_READY_OUT='' APP_READY_JSON=''
+app_ready() {
+  APP_READY_OUT=''
+  APP_READY_JSON=$(app_status)
+  if [[ -z $APP_READY_JSON ]]; then
+    APP_READY_OUT='status.php: no answer'
+    return 1
+  fi
+  if [[ $(app_status_field "$APP_READY_JSON" installed) != true || $(app_status_field "$APP_READY_JSON" needsDbUpgrade) == true ]] \
+    || [[ -n ${1:-} && $(app_status_field "$APP_READY_JSON" versionstring) != "$1" ]]; then
+    APP_READY_OUT="status.php: $APP_READY_JSON"
+    return 1
+  fi
+  APP_READY_OUT=$(app_occ status 2>&1) || return 1
+}
+
+# app_wait_ready <timeout> [version]: after a part of the stack was started or restarted, wait until the app
+# answers again: app_ready on two checks in a row, QL_POLL_INTERVAL (5) seconds apart. One answer is not enough:
+# on a CI runner status.php answered half a second after a restart of the office and gateway containers, and then
+# every request of the next 37 s hung. Returns 1 on timeout, with what failed last.
+app_wait_ready() {
+  local timeout=${1:?usage: app_wait_ready <timeout> [version]} want=${2:-} good=0 bad=0 started=$SECONDS
+  local deadline=$((SECONDS + timeout))
+  while :; do
+    if app_ready "$want"; then
+      good=$((good + 1))
+      if ((good >= 2)); then
+        ql_info "status.php: version $(app_status_field "$APP_READY_JSON" versionstring), maintenance $(app_status_field "$APP_READY_JSON" maintenance); occ status runs (two checks in a row, $((SECONDS - started))s)"
+        return 0
+      fi
+    else
+      good=0 bad=$((bad + 1))
+      ((bad != 1)) || ql_info "waiting for the app to answer status.php and occ status (up to ${timeout}s)"
+    fi
+    if ((SECONDS >= deadline)); then
+      ql_warn "the app did not answer status.php and occ status twice in a row within ${timeout}s. Last:"
+      _app_show_output "$APP_READY_OUT"
+      return 1
+    fi
+    sleep "${QL_POLL_INTERVAL:-5}"
+  done
+}
+
 # ---- secrets, database ----------------------------------------------------------------------
 app_save_secret() {
   local v
