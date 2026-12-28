@@ -105,15 +105,19 @@ one that still fails stops the script with occ's own output, never silently. net
 1.9 (Ubuntu 24.04 ships 1.4.0) lets the kernel give a rootless bridge the lowest MAC address
 among its ports, so a container that joins or leaves the network can move the bridge to
 another address; the containers that keep running then fail their name lookups (aardvark-dns
-answers on the bridge) for 20 to 50 s. So the scripts fix the MAC address of the
+answers on the bridge) for 20 to 56 s. So the scripts fix the MAC address of the
 `nextcloud-network` bridge before they restart anything, and the gateway unit fixes it when
 it starts, which covers a bridge that a start of the whole stack created (at boot, after
 `backup.sh --cold`) from then on. Not covered:
 
 - At a start of the whole stack, before the gateway starts: office can join after the app
-  with a lower address and move the bridge. The app then answers nothing for 20 to 50 s, once.
+  with a lower address and move the bridge. The app then answers nothing for 20 to 56 s, once.
   Usually office joins first (the app waits for PostgreSQL and Redis), and a script that
-  starts the stack waits for the app; at boot nothing waits.
+  starts the stack waits for the app; at boot nothing waits. Known limit, kept on purpose: the
+  app's own unit does not fix the address. An `ExecStartPost` pin in `nextcloud-app.container`
+  would close this gap, but changing that unit makes the next `install.sh` over an older
+  install restart the app as well; in 12 measured starts of the whole stack on CI runners the
+  gap did not occur (office joined before the app every time).
 - The gateway's start fixes the address only after its old port has left. On a bridge that
   nothing has fixed yet (one that a start without the gateway created, or after a pin that
   failed with a warning), a restart of the gateway or office by hand can still move it;
@@ -411,7 +415,7 @@ occ config:system:get trusted_domains                 # drop any stale entry by 
 | background jobs stop advancing | `systemctl --user list-timers nextcloud-cron.timer`, then `journalctl --user -u nextcloud-cron.service` |
 | the stack does not come back after a reboot | linger is off: `sudo loginctl enable-linger $USER` |
 | `occ config:system:get dbhost` says `127.0.0.1` | harmless on an adopted instance: the unit's `NC_dbhost` overrides it and is never written back |
-| after a container restart the app answers nothing for 20 to 50 s; `occ` fails with *Temporary failure in name resolution* | the `nextcloud-network` bridge moved to another MAC address (netavark < 1.9). Re-run `scripts/install.sh`: it fixes the address (log line *bridge podmanN keeps the MAC address …*) |
+| after a container restart the app answers nothing for 20 to 56 s; `occ` fails with *Temporary failure in name resolution* | the `nextcloud-network` bridge moved to another MAC address (netavark < 1.9). Re-run `scripts/install.sh`: it fixes the address (log line *bridge podmanN keeps the MAC address …*) |
 
 ## Docker Compose
 
