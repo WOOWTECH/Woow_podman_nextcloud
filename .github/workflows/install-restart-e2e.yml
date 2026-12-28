@@ -14,19 +14,29 @@
 #           backup, restore and upgrade
 # The bridge, the app's neighbour entry, DNS from the app and from the rootless network namespace, status.php and
 # occ status are watched throughout. Generated throwaway passwords only (masked); the artifacts hold logs and JSON
-# results (scrubbed), kept 7 days. Markers in the head commit message skip what an earlier run already showed:
-# [skip before], [skip after], [skip negative], [skip over284] and [skip fresh] skip those jobs (the before jobs do
-# not depend on this branch's scripts); [negative only] skips the after, over284 and fresh jobs and the lifecycle
-# step. A marker counts wherever it stands in the message, prose included: name only the ones meant.
-# The push trigger names the fix branch only, so after a merge it never fires by itself. Keep the workflow for
-# workflow_dispatch, point the trigger at another branch, or drop it together with .github/install-restart-e2e/:
-# nothing in scripts/, quadlet/ or the other workflows uses them.
+# results (scrubbed), kept 7 days.
+#
+# A regression test of the maint/image-v1 line: a pull request into maint/image-v1, or a push to it, that touches
+# scripts/, quadlet/, systemd/, config/, the Containerfile, tests/smoke.sh (the harness runs it), this workflow or its
+# harness runs lint and the fresh job. The other jobs measured the defect and the fix (pull request #17) and stay
+# available by hand: workflow_dispatch runs the job that its input 'jobs' names (fresh by default), or all of them.
 # See .github/install-restart-e2e/run.sh.
 name: install-restart-e2e
 
 on:
+  pull_request:
+    branches: [maint/image-v1]
+    paths:
+      - '.github/workflows/install-restart-e2e.yml'
+      - '.github/install-restart-e2e/**'
+      - 'scripts/**'
+      - 'quadlet/**'
+      - 'systemd/**'
+      - 'config/**'
+      - 'tests/smoke.sh'
+      - 'Containerfile'
   push:
-    branches: [fix/install-restart-wait-20261228]
+    branches: [maint/image-v1]
     paths:
       - '.github/workflows/install-restart-e2e.yml'
       - '.github/install-restart-e2e/**'
@@ -37,6 +47,12 @@ on:
       - 'tests/smoke.sh'
       - 'Containerfile'
   workflow_dispatch:
+    inputs:
+      jobs:
+        description: 'The job to run besides lint (all: every job)'
+        type: choice
+        options: [fresh, after, negative, over284, before, all]
+        default: fresh
 
 permissions:
   contents: read
@@ -63,11 +79,12 @@ jobs:
 
   before:
     name: before ${{ matrix.runner }} - 284266a over 19a7609, control, mechanism
-    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip before]') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs == 'before' || inputs.jobs == 'all') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     strategy:
       fail-fast: false
+      max-parallel: 2 # GitHub-hosted runners are shared with other repositories
       matrix:
         runner: [1, 2]
     steps:
@@ -124,12 +141,13 @@ jobs:
           if-no-files-found: warn
 
   after:
-    name: after ${{ matrix.runner }} - this branch over 19a7609
-    if: ${{ github.event_name != 'push' || !(contains(github.event.head_commit.message, '[negative only]') || contains(github.event.head_commit.message, '[skip after]')) }}
+    name: after ${{ matrix.runner }} - this checkout over 19a7609
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs == 'after' || inputs.jobs == 'all') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     strategy:
       fail-fast: false
+      max-parallel: 2 # GitHub-hosted runners are shared with other repositories
       matrix:
         runner: [1, 2, 3]
     steps:
@@ -175,7 +193,7 @@ jobs:
 
   negative:
     name: negative - forced stalls, then backup, restore and upgrade
-    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip negative]') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs == 'negative' || inputs.jobs == 'all') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -215,7 +233,7 @@ jobs:
         timeout-minutes: 40
         run: bash .github/install-restart-e2e/run.sh silent
       - name: Lifecycle - backup, cold backup, restore, upgrade with this checkout
-        if: ${{ !cancelled() && steps.after.outcome == 'success' && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[negative only]')) }}
+        if: ${{ !cancelled() && steps.after.outcome == 'success' }}
         timeout-minutes: 60
         run: bash .github/install-restart-e2e/run.sh lifecycle
       - name: Collect, scrub and summarize
@@ -233,12 +251,13 @@ jobs:
           if-no-files-found: warn
 
   over284:
-    name: over284 ${{ matrix.runner }} - this branch over 284266a (284266a over 19a7609 first)
-    if: ${{ github.event_name != 'push' || !(contains(github.event.head_commit.message, '[negative only]') || contains(github.event.head_commit.message, '[skip over284]')) }}
+    name: over284 ${{ matrix.runner }} - this checkout over 284266a (284266a over 19a7609 first)
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs == 'over284' || inputs.jobs == 'all') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      max-parallel: 2 # GitHub-hosted runners are shared with other repositories
       matrix:
         runner: [1, 2]
     steps:
@@ -283,12 +302,13 @@ jobs:
           if-no-files-found: warn
 
   fresh:
-    name: fresh ${{ matrix.runner }} - a fresh install of this branch, step-3 restarts, full starts, lifecycle
-    if: ${{ github.event_name != 'push' || !(contains(github.event.head_commit.message, '[negative only]') || contains(github.event.head_commit.message, '[skip fresh]')) }}
+    name: fresh ${{ matrix.runner }} - a fresh install of this checkout, step-3 restarts, full starts, lifecycle
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'fresh' || inputs.jobs == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      max-parallel: 2 # GitHub-hosted runners are shared with other repositories
       matrix:
         runner: [1, 2]
     steps:
