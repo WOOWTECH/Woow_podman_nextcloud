@@ -2,7 +2,7 @@
 # tests/version-check.sh: pins app_image_version and app_pg_major_image (scripts/app.sh), the
 # pre-flight image-version readers scripts/migrate-legacy.sh calls before a cutover.
 #
-# Confirmed live on woowtechopenclaw: the checkout's pinned Nextcloud image tag was not yet
+# Confirmed live on the reference machine: the checkout's pinned Nextcloud image tag was not yet
 # cached locally (a fresh migration host, or one that had only ever pulled an older tag).
 # `podman image inspect` on an uncached image fails (podman 4.9.3: exit 125), and under this
 # script's `set -euo pipefail` that failure survived through the `| sed -n ... | tail -n1`
@@ -51,7 +51,7 @@ cache_image() {
 # not_cached: nothing to do - the absence of an image-ids entry IS "not cached locally"
 # (tests/shims/podman's `image inspect` then fails, exit 125, exactly as real podman does).
 
-# ---- the openclaw shape: exact tag not cached locally, image_version must not die ---------
+# ---- the reference-machine shape: exact tag not cached locally, image_version must not die
 # Before the fix, `tgt=$(app_image_version "$APP_IMAGE")` under `set -euo pipefail` died here
 # and migrate-legacy.sh's own pull-then-retry fallback never ran.
 t_uncached_image_version_returns_empty_not_a_pipefail_death() {
