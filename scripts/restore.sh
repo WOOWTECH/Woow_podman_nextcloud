@@ -10,7 +10,9 @@
 #    password still authenticates afterwards
 # 4. restores config.tgz (and data.tgz when it is in the backup); --with-html also replaces
 #    the whole html directory from a --cold backup, which is what a version rollback needs
-# 5. starts the app, leaves maintenance mode, refreshes the data fingerprint and smokes
+# 5. starts the app, waits until it answers (status.php and occ status), leaves maintenance
+#    mode, refreshes the data fingerprint (occ calls retried within NEXTCLOUD_OCC_RETRY_S
+#    seconds, 180) and smokes
 #
 # Unlike the old scripts/restore.sh this never calls `podman stop` behind systemd's back,
 # and it does not chown anything: the archives carry the numeric owners.
@@ -49,6 +51,8 @@ data_dir=$(app_dir HOST_DATA_DIR)
 app_confirm "restore replaces the Nextcloud database and configuration with $src"
 
 ts=$(date +%Y%m%d-%H%M%S)
+# The app leaving and joining the bridge must not move the bridge's MAC address (app_pin_bridge_mac).
+app_pin_bridge_mac
 ql_info "stopping the cron timer and the app (PostgreSQL keeps running)"
 systemctl --user stop nextcloud-cron.timer nextcloud-app.service
 systemctl --user start nextcloud-db.service
@@ -71,9 +75,9 @@ fi
 mapfile -t units < <(app_units)
 systemctl --user start "${units[@]}"
 [[ ! -f $src/gateway.conf ]] || systemctl --user restart nextcloud-gateway.service
-app_wait_status 900 || ql_die "Nextcloud did not come back; see: journalctl --user -u nextcloud-app.service -n 100"
-app_occ maintenance:mode --off >/dev/null || ql_die "could not leave maintenance mode"
-app_occ maintenance:data-fingerprint >/dev/null || ql_die "occ maintenance:data-fingerprint failed"
+app_wait_ready 900 || ql_die "Nextcloud did not come back; see: journalctl --user -u nextcloud-app.service -n 100"
+app_occ_retry "$OCC_RETRY_S" maintenance:mode --off >/dev/null || ql_die "could not leave maintenance mode (what occ printed is above)"
+app_occ_retry "$OCC_RETRY_S" maintenance:data-fingerprint >/dev/null || ql_die "occ maintenance:data-fingerprint failed (what it printed is above)"
 "$REPO/tests/smoke.sh" --timeout 900 || ql_die "restored, but the smoke test failed"
 ql_info "restore of $src complete"
 ql_info "the replaced directories are kept as *.pre-restore-$ts; remove them with podman unshare rm -rf when you are satisfied"

@@ -20,6 +20,12 @@ HealthRetries=3
 HealthStartPeriod=600s
 
 [Service]
+# The bridge of nextcloud-network keeps the MAC address it has (scripts/app.sh, app_pin_bridge_mac,
+# says why): netavark < 1.9 lets the kernel move it with the containers that join and leave, and
+# the containers that keep running then fail their name lookups for 20 to 50 s. Set before the
+# gateway joins, while the app and office containers are attached, so a bridge that a start of
+# the stack created is fixed from then on. Best effort ("-"): the gateway starts either way.
+ExecStartPre=-/usr/bin/timeout 30 /bin/sh -c 'br=$$(/usr/bin/podman network inspect --format "{{.NetworkInterface}}" nextcloud-network) && [ -n "$$(/usr/bin/podman ps -q --filter network=nextcloud-network)" ] && exec /usr/bin/podman unshare --rootless-netns /bin/sh -c "$$0" pin-bridge-mac "$$br"' 'set -- "$$1" $$(ip -br link show dev "$$1") && [ -n "$${4:-}" ] && ip link set dev "$$1" address "$$4" && echo "bridge $$1 keeps the MAC address $$4"'
 SuccessExitStatus=143
 Restart=always
 RestartSec=10

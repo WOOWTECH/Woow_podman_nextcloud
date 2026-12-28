@@ -466,16 +466,18 @@ if ((!failed)); then
   app_wait_status 900 "$cur" || failed=1
 fi
 if ((!failed)); then
-  if app_occ status >/dev/null 2>&1; then
+  # Retried within OCC_RETRY_S: right after the start the app's name lookups can time out for a
+  # while; occ's own output tells such a stall from a password that is refused.
+  if app_occ_retry "$OCC_RETRY_S" status >/dev/null; then
     ql_info "occ status works: oc_admin authenticates over the bridge"
   else
-    ql_warn "occ status failed: the database password does not authenticate (see --fix-db-password)"
+    ql_warn "occ status failed (what it printed is above): if the database refuses the password, see --fix-db-password"
     failed=1
   fi
 fi
 if ((!failed)); then
   ql_info "dbhost: $(app_occ config:system:get dbhost 2>/dev/null | tr -d '\r\n')"
-  app_occ maintenance:mode --off >/dev/null || failed=1
+  app_occ_retry "$OCC_RETRY_S" maintenance:mode --off >/dev/null || failed=1
   "$REPO/tests/smoke.sh" --timeout 900 || failed=1
 fi
 if ((failed)); then

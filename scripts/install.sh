@@ -15,6 +15,9 @@
 #
 # Once Nextcloud is up, it ensures cron background jobs, pgvector, missing indices and
 # Collabora Office are configured. These steps are safe to repeat after an interrupted run.
+# Before it restarts anything it fixes the MAC address of the stack's bridge (scripts/app.sh,
+# app_pin_bridge_mac); after a restart it waits until the app answers again, and an occ call
+# that still fails after NEXTCLOUD_OCC_RETRY_S seconds (180) stops it with occ's own output.
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -125,6 +128,10 @@ if ((no_start)); then
   ql_info "installed; not started (--no-start). Start with: systemctl --user start $TARGET"
   exit 0
 fi
+# A container that joins or leaves nextcloud-network can move the bridge to another MAC address,
+# and the app then answers nothing for up to a minute (app_pin_bridge_mac): fix the address
+# before anything restarts.
+app_pin_bridge_mac
 # Podman reset can remove the bridge while its generated systemd unit still says active.
 # Recreate it before starting containers, using the installed Quadlet source.
 if systemctl --user is-active --quiet nextcloud-network.service && ! podman network exists nextcloud-network; then
@@ -133,15 +140,19 @@ if systemctl --user is-active --quiet nextcloud-network.service && ! podman netw
 fi
 ql_apply_units "$APP" "${units[@]}"
 app_env_record
+((APP_BRIDGE_PINNED)) || app_pin_bridge_mac # a bridge this start created
 
 # ---- 7. configure Nextcloud after it is ready. These operations are idempotent, so a
-# failed first run can be resumed without leaving cron or vector unconfigured.
+# failed first run can be resumed without leaving cron or vector unconfigured. After a
+# restart the app is waited for until it answers again, and every occ call is retried within
+# OCC_RETRY_S: a call that still fails stops the script with occ's own output, never silently.
 ((!fresh)) || ql_info "first install: admin user $(ql_env_get NEXTCLOUD_ADMIN_USER admin); password: podman secret inspect --showsecret $SECRET_ADMIN"
-app_wait_status "$smoke_timeout" || ql_die "Nextcloud did not finish its setup; see: journalctl --user -u nextcloud-app.service -n 100"
-app_occ background:cron >/dev/null
-podman exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -q -c 'CREATE EXTENSION IF NOT EXISTS vector' >/dev/null
-app_occ db:add-missing-indices >/dev/null
-"$REPO/scripts/configure-office.sh"
+app_wait_ready "$smoke_timeout" || ql_die "Nextcloud did not finish its setup or does not answer; see: journalctl --user -u nextcloud-app.service -n 100"
+app_occ_retry "$OCC_RETRY_S" background:cron >/dev/null || ql_die "occ background:cron failed (what it printed is above)"
+podman exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -q -c 'CREATE EXTENSION IF NOT EXISTS vector' >/dev/null \
+  || ql_die "could not create the vector extension in the $DB_NAME database (psql's error is above)"
+app_occ_retry "$OCC_RETRY_S" db:add-missing-indices >/dev/null || ql_die "occ db:add-missing-indices failed (what it printed is above)"
+"$REPO/scripts/configure-office.sh" || ql_die "scripts/configure-office.sh failed (its messages are above)"
 
 # ---- 8. smoke ------------------------------------------------------------------------------
 if ((no_smoke)); then

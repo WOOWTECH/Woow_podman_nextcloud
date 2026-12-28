@@ -1,0 +1,361 @@
+# .github/workflows/install-restart-e2e.yml: the update path's step 3 - scripts/install.sh of a newer tree over a
+# running 19a7609 install, which restarts nextcloud-office and nextcloud-gateway - repeated on throwaway
+# GitHub-hosted Ubuntu 24.04 runners (rootless Podman 4.9.3, netavark 1.4.0, Quadlet under systemd --user with
+# linger; the public images of quadlet/ by digest, the app image built from Containerfile).
+#   before: 284266a (maint/image-v1 without this fix), the same with the bridge pinned first (control), and single
+#           restarts with the outage predicted from the app's cached gateway MAC address (mechanism)
+#   after:  this checkout
+#   negative: this checkout once, then forced stalls (app_occ_retry's bounded failure with occ's error, the default
+#           bound and install.sh riding a stall out), then backup, cold backup, restore and upgrade
+#   over284: 284266a over 19a7609 first (step 3 as it is; it may fail), then this checkout over that: a device that
+#           runs step 3 again with this fix
+#   fresh:  a fresh install of this checkout (golden-image builds and new devices), then step-3 restarts of office
+#           and gateway on the bridge it created, full stops and starts of the stack (as at boot), and backup, cold
+#           backup, restore and upgrade
+# The bridge, the app's neighbour entry, DNS from the app and from the rootless network namespace, status.php and
+# occ status are watched throughout. Generated throwaway passwords only (masked); the artifacts hold logs and JSON
+# results (scrubbed), kept 7 days.
+#
+# A regression test of the maint/image-v1 line: a pull request into maint/image-v1, or a push to it, that touches
+# scripts/, quadlet/, systemd/, config/, the Containerfile, tests/smoke.sh (the harness runs it), this workflow or its
+# harness runs lint and the fresh job. The other jobs measured the defect and the fix (pull request #17) and stay
+# available by hand: workflow_dispatch runs the job that its input 'jobs' names (fresh by default), or all of them.
+# See .github/install-restart-e2e/run.sh.
+name: install-restart-e2e
+
+on:
+  pull_request:
+    branches: [maint/image-v1]
+    paths:
+      - '.github/workflows/install-restart-e2e.yml'
+      - '.github/install-restart-e2e/**'
+      - 'scripts/**'
+      - 'quadlet/**'
+      - 'systemd/**'
+      - 'config/**'
+      - 'tests/smoke.sh'
+      - 'Containerfile'
+  push:
+    branches: [maint/image-v1]
+    paths:
+      - '.github/workflows/install-restart-e2e.yml'
+      - '.github/install-restart-e2e/**'
+      - 'scripts/**'
+      - 'quadlet/**'
+      - 'systemd/**'
+      - 'config/**'
+      - 'tests/smoke.sh'
+      - 'Containerfile'
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: 'The job to run besides lint (all: every job)'
+        type: choice
+        options: [fresh, after, negative, over284, before, all]
+        default: fresh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-restart-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck the harness, compile the monitor
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q shellcheck
+          shellcheck --version | sed -n 2p
+          shellcheck -x .github/install-restart-e2e/run.sh
+          python3 -m py_compile .github/install-restart-e2e/netwatch.py
+
+  before:
+    name: before ${{ matrix.runner }} - 284266a over 19a7609, control, mechanism
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs == 'before' || inputs.jobs == 'all') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      max-parallel: 2 # GitHub-hosted runners are shared with other repositories
+      matrix:
+        runner: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # 19a7609 and 284266a are checked out from the history
+      - name: Scratch directory of the run
+        run: echo "E2E_WORK=$RUNNER_TEMP/restart-e2e" >> "$GITHUB_ENV"
+      - name: Prepare the runner (packages, LAN-like address, registry mirror)
+        timeout-minutes: 15
+        run: bash .github/install-restart-e2e/run.sh prep
+      - name: Rootless Podman + systemd --user with linger
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh userenv
+      - name: Public images by digest
+        timeout-minutes: 30
+        run: bash .github/install-restart-e2e/run.sh images
+      - name: The 19a7609 and 284266a trees
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh trees
+      - name: Fresh install of 19a7609
+        id: base
+        timeout-minutes: 45
+        run: bash .github/install-restart-e2e/run.sh base
+      - name: Step 3 with 284266a, 4 times (each on a new 19a7609 bridge)
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 60
+        run: bash .github/install-restart-e2e/run.sh samples before 4
+      - name: Mechanism - single restarts, outage predicted from the app's cached gateway MAC
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 40
+        run: bash .github/install-restart-e2e/run.sh mechanism 6
+      - name: Control - step 3 with 284266a after pinning the bridge, 2 times
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 35
+        run: bash .github/install-restart-e2e/run.sh samples pinned-before 2
+      - name: A MAC address in the network definition?
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh macopt
+      - name: Collect, scrub and summarize
+        id: final
+        if: always()
+        timeout-minutes: 10
+        run: bash .github/install-restart-e2e/run.sh final
+      - name: Keep the results (logs and JSON only, scrubbed)
+        if: always() && steps.final.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restart-e2e-before-${{ matrix.runner }}
+          path: ${{ runner.temp }}/restart-e2e/results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  after:
+    name: after ${{ matrix.runner }} - this checkout over 19a7609
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs == 'after' || inputs.jobs == 'all') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      max-parallel: 2 # GitHub-hosted runners are shared with other repositories
+      matrix:
+        runner: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scratch directory of the run
+        run: echo "E2E_WORK=$RUNNER_TEMP/restart-e2e" >> "$GITHUB_ENV"
+      - name: Prepare the runner (packages, LAN-like address, registry mirror)
+        timeout-minutes: 15
+        run: bash .github/install-restart-e2e/run.sh prep
+      - name: Rootless Podman + systemd --user with linger
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh userenv
+      - name: Public images by digest
+        timeout-minutes: 30
+        run: bash .github/install-restart-e2e/run.sh images
+      - name: The 19a7609 and 284266a trees
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh trees
+      - name: Fresh install of 19a7609
+        id: base
+        timeout-minutes: 45
+        run: bash .github/install-restart-e2e/run.sh base
+      - name: Step 3 with this checkout, 4 times (each on a new 19a7609 bridge)
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 60
+        run: bash .github/install-restart-e2e/run.sh samples after 4
+      - name: Collect, scrub and summarize
+        id: final
+        if: always()
+        timeout-minutes: 10
+        run: bash .github/install-restart-e2e/run.sh final
+      - name: Keep the results (logs and JSON only, scrubbed)
+        if: always() && steps.final.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restart-e2e-after-${{ matrix.runner }}
+          path: ${{ runner.temp }}/restart-e2e/results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  negative:
+    name: negative - forced stalls, then backup, restore and upgrade
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs == 'negative' || inputs.jobs == 'all') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scratch directory of the run
+        run: echo "E2E_WORK=$RUNNER_TEMP/restart-e2e" >> "$GITHUB_ENV"
+      - name: Prepare the runner (packages, LAN-like address, registry mirror)
+        timeout-minutes: 15
+        run: bash .github/install-restart-e2e/run.sh prep
+      - name: Rootless Podman + systemd --user with linger
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh userenv
+      - name: Public images by digest
+        timeout-minutes: 30
+        run: bash .github/install-restart-e2e/run.sh images
+      - name: The 19a7609 and 284266a trees
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh trees
+      - name: Fresh install of 19a7609
+        id: base
+        timeout-minutes: 45
+        run: bash .github/install-restart-e2e/run.sh base
+      - name: Step 3 with this checkout, once
+        id: after
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 20
+        run: bash .github/install-restart-e2e/run.sh samples after 1
+      - name: Negative - forced stalls; occ errors shown, the default bound and install.sh ride them out
+        if: ${{ !cancelled() && steps.after.outcome == 'success' }}
+        timeout-minutes: 25
+        run: bash .github/install-restart-e2e/run.sh negative
+      - name: Silent - the stall right after the wait for the app; 284266a vs this checkout
+        if: ${{ !cancelled() && steps.after.outcome == 'success' }}
+        timeout-minutes: 40
+        run: bash .github/install-restart-e2e/run.sh silent
+      - name: Lifecycle - backup, cold backup, restore, upgrade with this checkout
+        if: ${{ !cancelled() && steps.after.outcome == 'success' }}
+        timeout-minutes: 60
+        run: bash .github/install-restart-e2e/run.sh lifecycle
+      - name: Collect, scrub and summarize
+        id: final
+        if: always()
+        timeout-minutes: 10
+        run: bash .github/install-restart-e2e/run.sh final
+      - name: Keep the results (logs and JSON only, scrubbed)
+        if: always() && steps.final.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restart-e2e-negative
+          path: ${{ runner.temp }}/restart-e2e/results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  over284:
+    name: over284 ${{ matrix.runner }} - this checkout over 284266a (284266a over 19a7609 first)
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.jobs == 'over284' || inputs.jobs == 'all') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 2 # GitHub-hosted runners are shared with other repositories
+      matrix:
+        runner: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scratch directory of the run
+        run: echo "E2E_WORK=$RUNNER_TEMP/restart-e2e" >> "$GITHUB_ENV"
+      - name: Prepare the runner (packages, LAN-like address, registry mirror)
+        timeout-minutes: 15
+        run: bash .github/install-restart-e2e/run.sh prep
+      - name: Rootless Podman + systemd --user with linger
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh userenv
+      - name: Public images by digest
+        timeout-minutes: 30
+        run: bash .github/install-restart-e2e/run.sh images
+      - name: The 19a7609 and 284266a trees
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh trees
+      - name: Fresh install of 19a7609
+        id: base
+        timeout-minutes: 45
+        run: bash .github/install-restart-e2e/run.sh base
+      - name: 284266a over 19a7609, then this checkout over it, 3 times (each on a new 19a7609 bridge)
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 75
+        run: bash .github/install-restart-e2e/run.sh samples after-over-284266a 3
+      - name: Collect, scrub and summarize
+        id: final
+        if: always()
+        timeout-minutes: 10
+        run: bash .github/install-restart-e2e/run.sh final
+      - name: Keep the results (logs and JSON only, scrubbed)
+        if: always() && steps.final.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restart-e2e-over284-${{ matrix.runner }}
+          path: ${{ runner.temp }}/restart-e2e/results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  fresh:
+    name: fresh ${{ matrix.runner }} - a fresh install of this checkout, step-3 restarts, full starts, lifecycle
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'fresh' || inputs.jobs == 'all' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 2 # GitHub-hosted runners are shared with other repositories
+      matrix:
+        runner: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scratch directory of the run
+        run: echo "E2E_WORK=$RUNNER_TEMP/restart-e2e" >> "$GITHUB_ENV"
+      - name: Prepare the runner (packages, LAN-like address, registry mirror)
+        timeout-minutes: 15
+        run: bash .github/install-restart-e2e/run.sh prep
+      - name: Rootless Podman + systemd --user with linger
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh userenv
+      - name: Public images by digest
+        timeout-minutes: 30
+        run: bash .github/install-restart-e2e/run.sh images
+      - name: The 19a7609 and 284266a trees
+        timeout-minutes: 5
+        run: bash .github/install-restart-e2e/run.sh trees
+      - name: Fresh install of this checkout (no 19a7609 underneath; install.sh runs once)
+        id: base
+        timeout-minutes: 45
+        run: bash .github/install-restart-e2e/run.sh base-checkout
+      - name: Step-3 restarts of office and gateway on the bridge the fresh install created, 3 times
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 40
+        run: bash .github/install-restart-e2e/run.sh samples fresh-restart 3
+      - name: Full stop and start of the stack (as at boot), 3 times
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 40
+        run: bash .github/install-restart-e2e/run.sh fullstart 3
+      - name: Lifecycle - backup, cold backup, restore, upgrade with this checkout
+        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
+        timeout-minutes: 60
+        run: bash .github/install-restart-e2e/run.sh lifecycle
+      - name: Collect, scrub and summarize
+        id: final
+        if: always()
+        timeout-minutes: 10
+        run: bash .github/install-restart-e2e/run.sh final
+      - name: Keep the results (logs and JSON only, scrubbed)
+        if: always() && steps.final.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: restart-e2e-fresh-${{ matrix.runner }}
+          path: ${{ runner.temp }}/restart-e2e/results/
+          retention-days: 7
+          if-no-files-found: warn

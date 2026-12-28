@@ -16,7 +16,8 @@
 #   --no-data   skip the user files, for an instance whose data is backed up by other means
 #
 # Unlike the old scripts/backup.sh, a failing `occ maintenance:mode --on` aborts the backup
-# instead of being swallowed by `|| true`, and everything runs as www-data.
+# instead of being swallowed by `|| true` (after retries within NEXTCLOUD_OCC_RETRY_S seconds,
+# 180, with occ's own output), and everything runs as www-data.
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -53,11 +54,12 @@ finish() {
   local rc=$?
   if ((stopped)); then
     systemctl --user start "$TARGET" || ql_warn "could not start $TARGET again"
-    app_wait_status 900 || ql_warn "Nextcloud did not come back; check it before leaving"
+    app_pin_bridge_mac
+    app_wait_ready 900 || ql_warn "Nextcloud did not come back; check it before leaving"
     stopped=0
   fi
   if ((maint)); then
-    app_occ maintenance:mode --off >/dev/null 2>&1 || ql_warn "could not switch maintenance mode off: occ maintenance:mode --off"
+    app_occ_retry "$OCC_RETRY_S" maintenance:mode --off >/dev/null || ql_warn "could not switch maintenance mode off (what occ printed is above): occ maintenance:mode --off"
     maint=0
   fi
   return $rc
@@ -102,7 +104,9 @@ if ((cold)); then
   ql_backup_dir "$postgres_dir" "$dest/postgres-dir.tgz" >/dev/null
   systemctl --user start "$TARGET"
   stopped=0
-  app_wait_status 900 || ql_warn "Nextcloud did not come back within 900s"
+  # a new bridge: fix its MAC address (app_pin_bridge_mac), then wait until the app answers
+  app_pin_bridge_mac
+  app_wait_ready 900 || ql_warn "Nextcloud did not come back within 900s"
 fi
 
 app_write_checksums "$dest"

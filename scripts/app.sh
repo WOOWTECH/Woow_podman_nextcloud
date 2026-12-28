@@ -26,6 +26,12 @@ SECRET_ADMIN=nextcloud-admin-password
 SECRET_OFFICE=nextcloud-office-password
 OFFICE_CONTAINER=nextcloud-office
 GATEWAY_CONTAINER=nextcloud-gateway
+NETWORK=nextcloud-network
+# Seconds an occ call that must succeed keeps trying (app_occ_retry): right after a restart the app can fail
+# its name lookups of nextcloud-db and nextcloud-redis for 20 to 50 s, and one call can hang in them about as
+# long. NEXTCLOUD_OCC_RETRY_S in the environment overrides it.
+OCC_RETRY_S=${NEXTCLOUD_OCC_RETRY_S:-180}
+[[ $OCC_RETRY_S =~ ^[0-9]{1,5}$ ]] || OCC_RETRY_S=180
 DATA_DIR_KEYS=(HOST_HTML_DIR HOST_DATA_DIR HOST_POSTGRES_DIR HOST_REDIS_DIR)
 # Units whose container reads ~/.config/nextcloud/nextcloud.env.
 ENV_READERS=(nextcloud-app.service nextcloud-office.service)
@@ -209,9 +215,10 @@ app_pg_major_image() {
   sed -n 's/^PG_MAJOR=//p' <<<"$out" | tail -n1
 }
 # app_maintenance on|off: fails loudly. The old scripts hid this behind `|| true`, which is
-# how backups ended up being taken without maintenance mode.
+# how backups ended up being taken without maintenance mode. Retried within OCC_RETRY_S
+# (app_occ_retry); occ's own output is shown when it still fails.
 app_maintenance() {
-  app_occ maintenance:mode "--$1" >/dev/null || ql_die "occ maintenance:mode --$1 failed"
+  app_occ_retry "$OCC_RETRY_S" maintenance:mode "--$1" >/dev/null || ql_die "occ maintenance:mode --$1 failed (what it printed is above)"
   ql_info "maintenance mode $1"
 }
 # app_wait_status <timeout> [version]: wait until status.php answers, the instance is
@@ -234,6 +241,144 @@ app_wait_status() {
     fi
     sleep "${QL_POLL_INTERVAL:-5}"
   done
+}
+
+# _app_show_output <text>...: what a failed command printed, indented, on stderr. The first 25 lines: an occ
+# exception starts with its message, the stack trace follows.
+_app_show_output() {
+  local all n
+  all=$(printf '%s\n' "$@" | sed '/^[[:space:]]*$/d')
+  if [[ -z $all ]]; then
+    printf '    (it printed nothing)\n' >&2
+    return 0
+  fi
+  n=$(wc -l <<<"$all")
+  head -n 25 <<<"$all" | sed 's/^/    /' >&2
+  ((n <= 25)) || printf '    ... and %d more line(s)\n' "$((n - 25))" >&2
+}
+
+# app_retry <seconds> <what> <command...>: a step that must succeed, run where the app can stall for a while
+# (after a restart of a part of the stack). A failed run is repeated every QL_POLL_INTERVAL (5) seconds until
+# <seconds> have passed. On success it prints the command's standard output. After the last failure it prints, on
+# stderr, everything the command printed - its standard output too, because occ reports an unhandled exception
+# there - and returns the command's exit code: a caller that sends the output to /dev/null still shows why it stops.
+app_retry() {
+  local bound=${1:?usage: app_retry <seconds> <what> <command...>} what=${2:?usage: app_retry <seconds> <what> <command...>}
+  shift 2
+  local deadline=$((SECONDS + bound)) tries=0 rc out err errf
+  errf=$(mktemp "${TMPDIR:-/tmp}/$APP-retry.XXXXXX") || { ql_warn "$what: cannot create a temporary file"; return 1; }
+  while :; do
+    tries=$((tries + 1))
+    rc=0
+    out=$("$@" 2>"$errf") || rc=$?
+    err=$(<"$errf")
+    if ((rc == 0)); then
+      rm -f -- "$errf"
+      [[ -z $err ]] || printf '%s\n' "$err" >&2
+      ((tries == 1)) || ql_info "$what succeeded at attempt $tries"
+      [[ -z $out ]] || printf '%s\n' "$out"
+      return 0
+    fi
+    if ((SECONDS >= deadline)); then
+      rm -f -- "$errf"
+      ql_warn "$what failed $tries time(s) within ${bound}s (exit code $rc). It printed:"
+      _app_show_output "$out" "$err"
+      return "$rc"
+    fi
+    ql_warn "$what failed (exit code $rc, attempt $tries); trying again for up to $((deadline - SECONDS))s"
+    sleep "${QL_POLL_INTERVAL:-5}"
+  done
+}
+
+# app_occ_retry <seconds> <occ args...>: app_retry for an occ call
+app_occ_retry() {
+  local bound=${1:?usage: app_occ_retry <seconds> <occ args...>}
+  shift
+  app_retry "$bound" "occ $*" app_occ "$@"
+}
+
+# app_ready [version]: status.php reports an installed instance, no pending database upgrade and (optionally) this
+# version, and `occ status` runs: a PHP process of its own that connects to PostgreSQL and Redis by their names,
+# which is what fails while the app's name lookups time out. What failed is left in APP_READY_OUT, the status.php
+# answer in APP_READY_JSON.
+APP_READY_OUT='' APP_READY_JSON=''
+app_ready() {
+  APP_READY_OUT=''
+  APP_READY_JSON=$(app_status)
+  if [[ -z $APP_READY_JSON ]]; then
+    APP_READY_OUT='status.php: no answer'
+    return 1
+  fi
+  if [[ $(app_status_field "$APP_READY_JSON" installed) != true || $(app_status_field "$APP_READY_JSON" needsDbUpgrade) == true ]] \
+    || [[ -n ${1:-} && $(app_status_field "$APP_READY_JSON" versionstring) != "$1" ]]; then
+    APP_READY_OUT="status.php: $APP_READY_JSON"
+    return 1
+  fi
+  APP_READY_OUT=$(app_occ status 2>&1) || return 1
+}
+
+# app_wait_ready <timeout> [version]: after a part of the stack was started or restarted, wait until the app
+# answers again: app_ready on two checks in a row, QL_POLL_INTERVAL (5) seconds apart. One answer is not enough:
+# on a CI runner status.php answered half a second after a restart of the office and gateway containers, and then
+# every request of the next 37 s hung. Returns 1 on timeout, with what failed last.
+app_wait_ready() {
+  local timeout=${1:?usage: app_wait_ready <timeout> [version]} want=${2:-} good=0 bad=0 started=$SECONDS
+  local deadline=$((SECONDS + timeout))
+  while :; do
+    if app_ready "$want"; then
+      good=$((good + 1))
+      if ((good >= 2)); then
+        ql_info "status.php: version $(app_status_field "$APP_READY_JSON" versionstring), maintenance $(app_status_field "$APP_READY_JSON" maintenance); occ status runs (two checks in a row, $((SECONDS - started))s)"
+        return 0
+      fi
+    else
+      good=0 bad=$((bad + 1))
+      ((bad != 1)) || ql_info "waiting for the app to answer status.php and occ status (up to ${timeout}s)"
+    fi
+    if ((SECONDS >= deadline)); then
+      ql_warn "the app did not answer status.php and occ status twice in a row within ${timeout}s. Last:"
+      _app_show_output "$APP_READY_OUT"
+      return 1
+    fi
+    sleep "${QL_POLL_INTERVAL:-5}"
+  done
+}
+
+# app_pin_bridge_mac: keep the bridge of nextcloud-network on the MAC address it has now. Best effort: it logs what
+# it did and always returns 0. APP_BRIDGE_PINNED=1 afterwards when it did set the address.
+#
+# netavark before 1.9 (Ubuntu 24.04 ships 1.4.0) leaves a rootless bridge's MAC address to the kernel, which gives
+# a bridge the lowest address among its ports. A container that joins with a lower address, or leaves holding the
+# lowest, so moves the bridge - the gateway and the DNS server (aardvark-dns) of every container on it - to another
+# address, and the containers that keep running go on sending to the old one, which the bridge no longer takes as
+# its own (even while it is still a port's address), until their ARP entry for the gateway is resolved again: 20 to
+# 50 s in which the app's name lookups of nextcloud-db and nextcloud-redis time out, it answers no request and occ
+# fails. The kernel keeps an address that was set by hand, so setting the address the bridge
+# already has (inside the rootless network namespace, where the bridge lives) stops that; netavark 1.9 does the
+# same when it creates a bridge. Scripts call this before they restart a part of the stack, and
+# quadlet/nextcloud-gateway.container runs the same command at every gateway start (a bridge recreated at boot).
+# Only while a container is attached: otherwise `podman unshare --rootless-netns` would create the namespace.
+# shellcheck disable=SC2016 # expanded by the sh that runs it
+APP_PIN_MAC_SH='set -- "$1" $(ip -br link show dev "$1") && [ -n "${4:-}" ] && ip link set dev "$1" address "$4" && echo "bridge $1 keeps the MAC address $4"'
+APP_BRIDGE_PINNED=0
+app_pin_bridge_mac() {
+  local br attached out
+  [[ ${QL_DRY_RUN:-0} != 1 ]] || return 0
+  podman network exists "$NETWORK" 2>/dev/null || return 0
+  attached=$(podman ps -q --filter "network=$NETWORK" 2>/dev/null) || attached=''
+  [[ -n $attached ]] || return 0
+  br=$(podman network inspect --format '{{.NetworkInterface}}' "$NETWORK" 2>/dev/null) || br=''
+  if [[ ! $br =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$ ]]; then
+    ql_warn "cannot read the bridge name of $NETWORK ('$br'); its MAC address stays with the kernel"
+    return 0
+  fi
+  if out=$(podman unshare --rootless-netns /bin/sh -c "$APP_PIN_MAC_SH" pin-bridge-mac "$br" 2>&1); then
+    APP_BRIDGE_PINNED=1
+    ql_info "$NETWORK: $out (netavark < 1.9 would let it change when a container joins or leaves)"
+  else
+    ql_warn "could not fix the MAC address of bridge $br ($NETWORK): ${out:-no output}. A restart can stall the app for up to a minute"
+  fi
+  return 0
 }
 
 # ---- secrets, database ----------------------------------------------------------------------

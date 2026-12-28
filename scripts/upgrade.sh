@@ -14,8 +14,9 @@
 #     ~/backups/nextcloud/upgrade-<timestamp>/: the dump, the roles, config, the html
 #     directory and the database directory. The user files are not touched by an upgrade.
 #  4. installs the new unit and starts it; the entrypoint rsyncs the release and runs
-#     `occ upgrade`, so it polls status.php for up to 30 minutes instead of trusting a
-#     start timeout. Then the post-upgrade occ tasks and tests/smoke.sh.
+#     `occ upgrade`, so it polls status.php (and occ status) for up to 30 minutes instead of
+#     trusting a start timeout. Then the post-upgrade occ tasks, each retried within
+#     NEXTCLOUD_OCC_RETRY_S seconds (180), and tests/smoke.sh.
 #  5. on failure: stop, put the previous units, html directory and database directory back,
 #     start, leave maintenance mode, smoke, exit 1
 # shellcheck source-path=SCRIPTDIR
@@ -31,7 +32,7 @@ while (($#)); do
   case $1 in
     --repair) repair=1 ;;
     --yes) ASSUME_YES=1 ;;
-    -h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,21p' "$0"; exit 0 ;;
     *) ql_die "unknown option $1 (see --help)" ;;
   esac
   shift
@@ -93,21 +94,25 @@ fi
 # around it would not help).
 app_occ maintenance:mode --on >/dev/null 2>&1 || ql_warn "could not switch maintenance mode on before the restart; the entrypoint does it too"
 mapfile -t units < <(app_units)
+# The app leaving and joining the bridge must not move the bridge's MAC address (app_pin_bridge_mac).
+app_pin_bridge_mac
 systemctl --user restart nextcloud-app.service || ok=0
 if ((ok)); then
   ql_info "waiting for the entrypoint to rsync $tgt and run occ upgrade (up to 30 min)"
-  app_wait_status 1800 "$tgt" || ok=0
+  app_wait_ready 1800 "$tgt" || ok=0
 fi
 if ((ok)); then
-  app_occ maintenance:mode --off >/dev/null || ok=0
-  app_occ db:add-missing-indices >/dev/null || ql_warn "occ db:add-missing-indices failed"
-  app_occ db:add-missing-columns >/dev/null || ql_warn "occ db:add-missing-columns failed"
-  app_occ db:add-missing-primary-keys >/dev/null || ql_warn "occ db:add-missing-primary-keys failed"
-  app_occ app:update --all >/dev/null || ql_warn "occ app:update --all failed"
+  # occ calls retried within OCC_RETRY_S; a failure shows occ's own output
+  app_occ_retry "$OCC_RETRY_S" maintenance:mode --off >/dev/null || ok=0
+  app_occ_retry "$OCC_RETRY_S" db:add-missing-indices >/dev/null || ql_warn "occ db:add-missing-indices failed (what it printed is above)"
+  app_occ_retry "$OCC_RETRY_S" db:add-missing-columns >/dev/null || ql_warn "occ db:add-missing-columns failed (what it printed is above)"
+  app_occ_retry "$OCC_RETRY_S" db:add-missing-primary-keys >/dev/null || ql_warn "occ db:add-missing-primary-keys failed (what it printed is above)"
+  app_occ_retry "$OCC_RETRY_S" app:update --all >/dev/null || ql_warn "occ app:update --all failed (what it printed is above)"
   "$REPO/scripts/configure-office.sh" || ok=0
-  ((!repair)) || app_occ maintenance:repair --include-expensive >/dev/null || ql_warn "occ maintenance:repair failed"
+  ((!repair)) || app_occ_retry "$OCC_RETRY_S" maintenance:repair --include-expensive >/dev/null || ql_warn "occ maintenance:repair failed (what it printed is above)"
   ql_apply_units "$APP" "${units[@]}"
   app_env_record
+  app_wait_ready 900 || ok=0
   "$REPO/tests/smoke.sh" --timeout 900 || ok=0
 fi
 if ((ok)); then
@@ -136,8 +141,9 @@ if ((version_change)); then
 fi
 ql_apply_units "$APP" "${units[@]}"
 app_env_record
-app_wait_status 900 || ql_die "the rolled-back Nextcloud did not come back"
-app_occ maintenance:mode --off >/dev/null || ql_warn "could not leave maintenance mode"
+app_pin_bridge_mac # the stack was stopped: its bridge is a new one
+app_wait_ready 900 || ql_die "the rolled-back Nextcloud did not come back"
+app_occ_retry "$OCC_RETRY_S" maintenance:mode --off >/dev/null || ql_warn "could not leave maintenance mode (what occ printed is above)"
 "$REPO/tests/smoke.sh" --timeout 900 || ql_die "the rolled-back stack failed its smoke test"
 ql_cleanup_clear rollback
 ql_warn "rolled back to $cur; the upgrade to $tgt did not pass (backup: $bk)"
