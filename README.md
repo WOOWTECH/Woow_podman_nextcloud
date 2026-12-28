@@ -373,9 +373,9 @@ its name — and takes one of two paths. `--dry-run` prints which one applies he
 | `rename` | the unit is disabled, or no legacy container has policy `always` | `podman rename <name> <name>-legacy-YYYYMMDD`, left stopped | renames it back |
 | `capture` | the unit is enabled **and** a legacy container has policy `always` | writes `<backup>/legacy-container/<name>/` (inspect, create command, image, policy, mounts, networks) and then a plain `podman rm` — never `podman rm -v`, which would delete the anonymous volumes | `ql_recreate_container` recreates it stopped, with its original restart policy |
 
-On `woowtechopenclaw` all four compose-era Nextcloud containers carry `restart=always`
+On the reference machine all four compose-era Nextcloud containers carry `restart=always`
 and `podman-restart.service` is enabled, so a migration there takes the `capture` path. On
-`toypark1234` that unit is disabled, so the migration already done there keeps the `rename`
+the second host that unit is disabled, so the migration already done there keeps the `rename`
 path unchanged.
 
 Earlier versions of this script simply refused to run while `podman-restart.service` was

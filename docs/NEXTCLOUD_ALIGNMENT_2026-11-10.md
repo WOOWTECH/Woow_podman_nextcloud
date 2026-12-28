@@ -7,7 +7,7 @@
 | 來源 | 版本／可查證內容 | 取得狀態 |
 |---|---|---|
 | [HA add-on](https://github.com/WOOWTECH/Woow_ha_nextcloud/tree/v0.2.3/woow-nextcloud-office) | `v0.2.3` 宣告 Nextcloud 35.0.1；目前 `main` 為 `cbed75394a41c86376164d59e3ad49ad42b2ccdf`，有未發布 runtime 研究內容 | 已讀設定、Dockerfile、初始化腳本與 QA；沒有把原始碼直接當成已發布映像的運行證據 |
-| PaaS Gitea `woow-paas/woow-paas-charts` 的現行 `main` | 預期來源 `charts/nextcloud` 與平台 template | `git-prod.woowtech.io` 導向 Cloudflare Access；尚未取得現行 chart、values 與部署設定，因此**不能宣稱已與現行 PaaS 完全對齊** |
+| PaaS Gitea `woow-paas/woow-paas-charts` 的現行 `main` | 預期來源 `charts/nextcloud` 與平台 template | 內部 Git 主機需經存取驗證；尚未取得現行 chart、values 與部署設定，因此**不能宣稱已與現行 PaaS 完全對齊** |
 | [K3s 公開鏡像](https://github.com/WOOWTECH/Woow_k3s_nextcloud/tree/main) | `0116d18a4e8b26250293bd4bc9ea21f8a7bdca7b`（2026-09-13） | 已讀 `values.yaml`／templates，僅作為較舊的 PaaS 架構參考，不能代替 Gitea 現行 `main` |
 
 ## 能力對照
