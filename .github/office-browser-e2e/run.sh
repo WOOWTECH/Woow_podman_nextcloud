@@ -19,7 +19,8 @@
 #   welcome escape          the welcome overlay's click event is lost (page_fault.py): the test, as a new user who
 #                           sees the overlay, must close it with Escape and pass
 #   welcome stuck           its click event and Escape are both lost: the test must fail at its overlay check
-#   final                   images, unit states, logs, scrub (generated passwords, WOPI tokens), summary
+#   final                   images, unit states, logs, scrub (generated passwords, WOPI and settings tokens), summary
+#   scrub-selftest          redact() and the scrub on generated sample lines (the lint job; no machine change)
 #
 # Results go to $E2E_WORK/results (uploaded after the scrub). The run's generated throwaway passwords stay in
 # $E2E_WORK/private (never uploaded); each is masked in the job log with ::add-mask:: before any use.
@@ -54,8 +55,16 @@ SUCCESS_LINE='Collabora opened, edited, and saved ODT through WOPI'
 FAILED=0
 
 say() { printf '\n=== %s\n' "$*"; }
-# Nextcloud's WOPI access tokens appear in access log lines; short-lived, redacted all the same.
-redact() { sed -E 's/(access_token(_ttl)?=)[^&" ]+/\1<redacted>/g'; }
+# Tokens in access log lines and test output, short-lived and throwaway but redacted all the same: Nextcloud's WOPI
+# access tokens (access_token= in URLs, "access_token": in JSON) and the richdocuments settings token in the paths of
+# the settings files Collabora fetches (/apps/richdocuments/settings/userconfig/<token>/..., also URL-encoded once
+# or twice).
+# redact() filters what the job log shows; scrub_results applies the same patterns to every result file.
+redact() {
+  sed -E -e 's/(access_token(_ttl)?=)[^&" ]+/\1<redacted>/g' \
+    -e 's/("access_token"[[:space:]]*:[[:space:]]*")[^"]+/\1<redacted>/g' \
+    -e 's#(richdocuments(/|%2[Ff]|%252[Ff])settings(/|%2[Ff]|%252[Ff])[A-Za-z]+config(/|%2[Ff]|%252[Ff]))[^/%?&" ]+#\1<redacted>#g'
+}
 record() { # record <phase> <name> <pass|fail|info> <detail>
   python3 -I - "$RES/checks.jsonl" "$@" <<'PY'
 import json, sys, time
@@ -309,6 +318,49 @@ failed_with() {
 run_test() { "$WORK/pw/bin/python" "$2" 2>&1 | redact >"$1"; }
 # run_faulted <log> <fault>: the same with a fault script in every frame of the test's page (page_fault.py)
 run_faulted() { "$WORK/pw/bin/python" "$HERE/page_fault.py" "$2" "$REPO/tests/office_browser.py" 2>&1 | redact >"$1"; }
+
+# scrub_results <results dir> <private dir>: the generated passwords (the files in <private dir>) and the token
+# patterns of redact() out of every file under <results dir>; exit 1 if a password or a settings token is left.
+scrub_results() {
+  python3 -I - "$1" "$2" <<'PY'
+import os, re, sys
+res, priv = sys.argv[1:3]
+values = []
+if os.path.isdir(priv):
+    for name in os.listdir(priv):
+        with open(os.path.join(priv, name)) as handle:
+            value = handle.read().strip()
+        if len(value) >= 8:
+            values.append(value)
+patterns = [(re.compile(r'(access_token(?:_ttl)?=)[^&"\s]+'), r'\1<redacted>'),
+            (re.compile(r'("access_token"\s*:\s*")[^"]+'), r'\1<redacted>'),
+            (re.compile(r'(richdocuments(?:/|%2[Ff]|%252[Ff])settings(?:/|%2[Ff]|%252[Ff])[A-Za-z]+config'
+                        r'(?:/|%2[Ff]|%252[Ff]))[^/%?&"\s]+'), r'\1<redacted>'),
+            (re.compile(r'(admin_console\.password:\s*)\S+'), r'\1<redacted>')]
+# A settings-token shape that the patterns did not reach (under another path prefix, say) fails the scrub.
+token_left = re.compile(r'(?:user|system)config(?:/|%2[Ff]|%252[Ff])[A-Za-z0-9]{24,}')
+changed = left = 0
+for root, _, files in os.walk(res):
+    for name in files:
+        path = os.path.join(root, name)
+        with open(path, encoding='utf-8', errors='surrogateescape') as handle:
+            text = handle.read()
+        new = text
+        for value in values:
+            new = new.replace(value, '***')
+        for pattern, replacement in patterns:
+            new = pattern.sub(replacement, new)
+        if new != text:
+            with open(path, 'w', encoding='utf-8', errors='surrogateescape') as handle:
+                handle.write(new)
+            changed += 1
+        if any(value in new for value in values) or token_left.search(new):
+            left += 1
+print(f'{len(values)} generated password(s); {changed} file(s) changed; '
+      f'{left} file(s) still holding a password or a settings token')
+sys.exit(1 if left else 0)
+PY
+}
 
 new_secret() { # new_secret <file>: a throwaway password of this run (written 0600), masked before any use
   python3 -I - "$1" <<'PY'
@@ -647,6 +699,50 @@ phase_welcome() {
   gate "welcome-$mode"
 }
 
+phase_scrub_selftest() { # redact() and scrub_results on generated sample lines; changes nothing on the machine
+  local dir=$WORK/scrub-selftest rc kept
+  local tok=CiSelfTestSettingsToken0123456789 wopi=CiSelfTestWopiToken0123456789xyz pw=CiSelfTestPassword0123456789abcd
+  mkdir -p "$dir/res" "$dir/priv" "$dir/res-other"
+  printf '%s' "$pw" >"$dir/priv/admin-password"
+  # The shapes seen in the gateway's and the app's access logs, URL-encoded variants (once, twice), the WOPI token in a
+  # query and in JSON, a generated password; documentation-range client address.
+  cat >"$dir/sample.log" <<EOF
+192.0.2.11 - - [01/Jan/2026:00:00:00 +0000] "GET /apps/richdocuments/settings/userconfig/$tok/browsersetting/browsersetting.json HTTP/1.1" 200 113 "-" "COOLWSD HTTP Agent" "-"
+192.0.2.11 - - [01/Jan/2026:00:00:00 +0000] "GET /apps/richdocuments/settings/userconfig/$tok/template/Simple.odp?identifier=70 HTTP/1.0" 200 14810 "-" "COOLWSD HTTP Agent"
+fetch https%3A%2F%2Fnextcloud.example%2Fapps%2Frichdocuments%2Fsettings%2Fsystemconfig%2F$tok%2Fautotext%2Fx.bau
+wopi https%253A%252F%252Fnextcloud.example%252Fapps%252Frichdocuments%252Fsettings%252Fuserconfig%252F$tok%252Fwordbook%252Fx.dic
+192.0.2.11 - - [01/Jan/2026:00:00:00 +0000] "POST /index.php/apps/richdocuments/wopi/settings/upload?access_token=$wopi&access_token_ttl=1767225600000&no_auth_header=1&fileId=%2Fsettings%2Fuserconfig%2Fbrowsersetting%2Fbrowsersetting.json HTTP/1.1" 200 256 "-" "COOLWSD HTTP Agent" "-"
+{"access_token": "$wopi", "access_token_ttl": 0}
+admin password $pw
+EOF
+  kept=('/apps/richdocuments/settings/userconfig/<redacted>/browsersetting/browsersetting.json'
+    '/apps/richdocuments/settings/userconfig/<redacted>/template/Simple.odp?identifier=70'
+    'richdocuments%2Fsettings%2Fsystemconfig%2F<redacted>%2Fautotext%2Fx.bau'
+    'richdocuments%252Fsettings%252Fuserconfig%252F<redacted>%252Fwordbook%252Fx.dic'
+    'access_token=<redacted>&access_token_ttl=<redacted>&no_auth_header=1'
+    'fileId=%2Fsettings%2Fuserconfig%2Fbrowsersetting%2Fbrowsersetting.json'
+    '{"access_token": "<redacted>", "access_token_ttl": 0}')
+  redact <"$dir/sample.log" >"$dir/redacted.log"
+  check scrub-selftest 'redact(): no settings token left' log_lacks "$dir/redacted.log" "$tok"
+  check scrub-selftest 'redact(): no WOPI token left' log_lacks "$dir/redacted.log" "$wopi"
+  for s in "${kept[@]}"; do
+    check scrub-selftest "redact() keeps: $s" log_has "$dir/redacted.log" "$s"
+  done
+  cp "$dir/sample.log" "$dir/res/sample.log"
+  if scrub_results "$dir/res" "$dir/priv"; then rc=0; else rc=$?; fi
+  check scrub-selftest 'scrub_results exits 0 on the samples' exit_is "$rc" 0
+  check scrub-selftest 'scrub_results: no settings token left' log_lacks "$dir/res/sample.log" "$tok"
+  check scrub-selftest 'scrub_results: no WOPI token left' log_lacks "$dir/res/sample.log" "$wopi"
+  check scrub-selftest 'scrub_results: no generated password left' log_lacks "$dir/res/sample.log" "$pw"
+  for s in "${kept[@]}" 'admin password ***'; do
+    check scrub-selftest "scrub_results keeps: $s" log_has "$dir/res/sample.log" "$s"
+  done
+  printf 'GET /settings/userconfig/%s/browsersetting/browsersetting.json\n' "$tok" >"$dir/res-other/other.log"
+  if scrub_results "$dir/res-other" "$dir/priv"; then rc=0; else rc=$?; fi
+  check scrub-selftest 'scrub_results fails on a settings token under another path prefix' exit_is "$rc" nonzero
+  gate scrub-selftest
+}
+
 phase_final() {
   local c
   mkdir -p "$RES"
@@ -662,40 +758,8 @@ phase_final() {
   for c in nextcloud-office nextcloud-gateway nextcloud-app; do
     podman logs --tail 800 "$c" >"$RES/log-$c.txt" 2>&1 || true
   done
-  say 'scrub: the generated passwords and WOPI tokens out of every result file'
-  python3 -I - "$RES" "$PRIV" <<'PY'
-import os, re, sys
-res, priv = sys.argv[1:3]
-values = []
-if os.path.isdir(priv):
-    for name in os.listdir(priv):
-        with open(os.path.join(priv, name)) as handle:
-            value = handle.read().strip()
-        if len(value) >= 8:
-            values.append(value)
-patterns = [(re.compile(r'(access_token(?:_ttl)?=)[^&"\s]+'), r'\1<redacted>'),
-            (re.compile(r'("access_token"\s*:\s*")[^"]+'), r'\1<redacted>'),
-            (re.compile(r'(admin_console\.password:\s*)\S+'), r'\1<redacted>')]
-changed = left = 0
-for root, _, files in os.walk(res):
-    for name in files:
-        path = os.path.join(root, name)
-        with open(path, encoding='utf-8', errors='surrogateescape') as handle:
-            text = handle.read()
-        new = text
-        for value in values:
-            new = new.replace(value, '***')
-        for pattern, replacement in patterns:
-            new = pattern.sub(replacement, new)
-        if new != text:
-            with open(path, 'w', encoding='utf-8', errors='surrogateescape') as handle:
-                handle.write(new)
-            changed += 1
-        if any(value in new for value in values):
-            left += 1
-print(f'{len(values)} generated password(s); {changed} file(s) changed; {left} file(s) still holding one')
-sys.exit(1 if left else 0)
-PY
+  say 'scrub: the generated passwords, WOPI and settings tokens out of every result file'
+  scrub_results "$RES" "$PRIV"
   python3 -I - "$RES" <<'PY'
 import json, os, sys
 res = sys.argv[1]
@@ -736,5 +800,6 @@ case $phase in
   negative-edit) phase_negative_edit "$@" ;;
   welcome) phase_welcome "$@" ;;
   final) phase_final ;;
+  scrub-selftest) phase_scrub_selftest ;;
   *) echo "unknown phase $phase" >&2; exit 2 ;;
 esac

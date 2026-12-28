@@ -4,25 +4,39 @@
 # run the test, restart the stack and run it again. One more fresh install runs the negative cases (saving refused
 # at the gateway, editing refused by richdocuments, the welcome overlay's close actions lost: first its click event,
 # so the test must close it with Escape, then also Escape, so the test must fail) and a positive control afterwards.
-# Generated throwaway passwords only (masked); the artifacts hold logs and JSON results (scrubbed), kept 7 days.
-# See .github/office-browser-e2e/run.sh.
+# Generated throwaway passwords only (masked); the artifacts hold logs and JSON results, kept 7 days, scrubbed of the
+# passwords, the WOPI access tokens and the richdocuments settings tokens (the lint job tests the scrub on generated
+# sample lines). See .github/office-browser-e2e/run.sh.
 #
-# A regression test of the maint/image-v1 line: a push that touches the test, the Office or gateway unit, the
-# gateway configuration, the Office configuration script, this workflow or its harness runs it; workflow_dispatch
-# runs it by hand. Until PR #16 is merged, the push trigger names the PR's branch; before the merge it is changed
-# to maint/image-v1 (the paths stay).
+# A regression test of the maint/image-v1 line: a pull request into maint/image-v1, or a push to it, that touches the
+# test, the Office or gateway unit, quadlet/render-vars, the gateway configuration, config/nextcloud.env.example, the
+# Office configuration script, this workflow or its harness runs it; workflow_dispatch runs it by hand.
 name: office-browser-e2e
 
 on:
-  push:
-    branches: [fix/office-browser-fresh-install-20261228]
+  pull_request:
+    branches: [maint/image-v1]
     paths:
       - '.github/workflows/office-browser-e2e.yml'
       - '.github/office-browser-e2e/**'
       - 'tests/office_browser.py'
       - 'quadlet/nextcloud-office.container'
       - 'quadlet/nextcloud-gateway.container'
+      - 'quadlet/render-vars'
       - 'config/gateway.conf'
+      - 'config/nextcloud.env.example'
+      - 'scripts/configure-office.sh'
+  push:
+    branches: [maint/image-v1]
+    paths:
+      - '.github/workflows/office-browser-e2e.yml'
+      - '.github/office-browser-e2e/**'
+      - 'tests/office_browser.py'
+      - 'quadlet/nextcloud-office.container'
+      - 'quadlet/nextcloud-gateway.container'
+      - 'quadlet/render-vars'
+      - 'config/gateway.conf'
+      - 'config/nextcloud.env.example'
       - 'scripts/configure-office.sh'
   workflow_dispatch:
 
@@ -48,6 +62,10 @@ jobs:
           shellcheck --version | sed -n 2p
           shellcheck -x .github/office-browser-e2e/run.sh
           python3 -m py_compile tests/office_browser.py .github/office-browser-e2e/page_fault.py
+      - name: The scrub on generated sample lines (WOPI and settings tokens, a password; no machine change)
+        env:
+          E2E_WORK: ${{ runner.temp }}/office-e2e
+        run: bash .github/office-browser-e2e/run.sh scrub-selftest
 
   fresh-install:
     name: fresh install ${{ matrix.install }} - test, restart, test
@@ -55,6 +73,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: 2 # GitHub-hosted runners are shared with other repositories
       matrix:
         install: [1, 2, 3]
     steps:
