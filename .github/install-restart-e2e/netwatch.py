@@ -436,7 +436,8 @@ def cmd_analyze(args):
         # each change of the lowest port address: a bridge left to the kernel would have moved
         'would_move_unpinned': len(moves), 'lowest_port_moves': moves[:20],
         'joins_s': [[name, round(t - t0, 2)] for name, t in joined],
-        'mac_changes_after_app_join': [c for c in changes if app_join_t and c['t'] >= app_join_t],
+        # after the app's own join: a change at its join (its port came in lower) cannot strand it
+        'mac_changes_after_app_join': [c for c in changes if app_join_t and c['t'] > app_join_t],
         'app_neigh_lladdr_before': m.get('cached_before'), 'cached_owner_before': m.get('cached_owner'),
         'status': summarize(st_w), 'status_stall': summarize(stall_w), 'status_windows': st_w[:20],
         'dns_app': summarize(dns_app_w), 'dns_app_windows': dns_app_w[:20],

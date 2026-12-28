@@ -174,9 +174,11 @@ same_mac() { # same_mac <before> <after>
   [[ $1 != none && $1 == "$2" ]]
 }
 gateway_pinned_since() { # gateway_pinned_since <unix time> <mac>: the gateway unit's ExecStartPre logged a pin after that
-  # time, and its last such line names this address
+  # time, and its last such line names this address. Matched by the unit's syslog identifier, not by -u: the pin is a
+  # short-lived process, and journald often stores its line without the unit fields (in run 52190801608, 5 of 18 pin
+  # lines that the full journal shows at the right moments were not found with -u nextcloud-gateway.service)
   local lines
-  lines=$(journalctl --user -u nextcloud-gateway.service --since "@${1%.*}" -o short-iso-precise --no-pager 2>/dev/null |
+  lines=$(journalctl --user -t nextcloud-gateway --since "@${1%.*}" -o short-iso-precise --no-pager 2>/dev/null |
     grep -F 'keeps the MAC address' || true)
   printf 'gateway journal since %s (UTC), pin lines:\n%s\nwant the address %s in the last one\n' \
     "$(date -u -d "@${1%.*}" +%H:%M:%S)" "${lines:-(none)}" "$2"
@@ -663,7 +665,7 @@ phase_base_checkout() { # a fresh install of this checkout: the path of golden-i
   tail -n 30 "$log"
   info fresh-install 'measured' "$line"
   info fresh-install 'joins (s after install.sh started), bridge address changes after the app joined, outages after the first good answer' \
-    "$(python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(json.dumps({k: r.get(k) for k in ("joins_s", "mac_changes_after_app_join", "mac_changes", "would_move_unpinned", "after_up", "probes")}, indent=1))' "$a" 2>&1)"
+    "$(python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(json.dumps({k: r.get(k) for k in ("joins_s", "mac_changes_after_app_join", "mac_changes", "model_outage_expected", "would_move_unpinned", "after_up", "probes")}, indent=1))' "$a" 2>&1)"
   info fresh-install 'occ calls retried during the initial install' "$(grep -E 'succeeded at attempt|failed \(exit code' "$log" || echo 'none')"
   check fresh-install 'install.sh exited 0 at its first attempt (a fresh host: Nextcloud installs while it waits)' exit_is "$rc" 0
   check fresh-install 'its pin before the start found no network and did nothing (no pin line, no pin warning)' \
@@ -719,7 +721,7 @@ phase_fullstart() { # phase_fullstart <count>: stop the whole stack (the bridge 
     a=$d/analysis.json
     info "fullstart-$i" 'measured' "$line"
     info "fullstart-$i" 'joins (s after the start), bridge address changes after the app joined, outages after the first good answer' \
-      "$(python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(json.dumps({k: r.get(k) for k in ("joins_s", "mac_changes_after_app_join", "mac_changes", "would_move_unpinned", "after_up", "probes")}, indent=1))' "$a" 2>&1)"
+      "$(python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1])); print(json.dumps({k: r.get(k) for k in ("joins_s", "mac_changes_after_app_join", "mac_changes", "model_outage_expected", "would_move_unpinned", "after_up", "probes")}, indent=1))' "$a" 2>&1)"
     check "fullstart-$i" 'the stack started and answered status.php, occ status and Collabora discovery' \
       bash -c "test $rc = 0 && test -n '$t_up' || { tail -n 5 '$d/settle.log'; cat '$d/start.log'; false; }"
     check "fullstart-$i" 'the new bridge is pinned (addr_assign_type 3)' bash -c "grep -x 'bridge addr_assign_type 3' '$d/facts-after.txt'"
