@@ -1,0 +1,171 @@
+# .github/workflows/office-browser-e2e.yml: tests/office_browser.py on fresh installs of this checkout, on throwaway
+# GitHub-hosted Ubuntu 24.04 runners: rootless Podman 4.9.3 + Quadlet under systemd --user with linger, the public
+# images of quadlet/ by digest (Collabora 26.04.4.2), the app image built from Containerfile. Three fresh installs
+# run the test, restart the stack and run it again. One more fresh install runs the negative cases (saving refused
+# at the gateway, editing refused by richdocuments, the welcome overlay's close actions lost: first its click event,
+# so the test must close it with Escape, then also Escape, so the test must fail) and a positive control afterwards.
+# Generated throwaway passwords only (masked); the artifacts hold logs and JSON results (scrubbed), kept 7 days.
+# See .github/office-browser-e2e/run.sh.
+#
+# A regression test of the maint/image-v1 line: a push that touches the test, the Office or gateway unit, the
+# gateway configuration, the Office configuration script, this workflow or its harness runs it; workflow_dispatch
+# runs it by hand. Until PR #16 is merged, the push trigger names the PR's branch; before the merge it is changed
+# to maint/image-v1 (the paths stay).
+name: office-browser-e2e
+
+on:
+  push:
+    branches: [fix/office-browser-fresh-install-20261228]
+    paths:
+      - '.github/workflows/office-browser-e2e.yml'
+      - '.github/office-browser-e2e/**'
+      - 'tests/office_browser.py'
+      - 'quadlet/nextcloud-office.container'
+      - 'quadlet/nextcloud-gateway.container'
+      - 'config/gateway.conf'
+      - 'scripts/configure-office.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: office-browser-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck the harness, compile the test
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q shellcheck
+          shellcheck --version | sed -n 2p
+          shellcheck -x .github/office-browser-e2e/run.sh
+          python3 -m py_compile tests/office_browser.py .github/office-browser-e2e/page_fault.py
+
+  fresh-install:
+    name: fresh install ${{ matrix.install }} - test, restart, test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        install: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scratch directory of the run
+        run: echo "E2E_WORK=$RUNNER_TEMP/office-e2e" >> "$GITHUB_ENV"
+      - name: Prepare the runner (packages, LAN-like address, registry mirror)
+        timeout-minutes: 15
+        run: bash .github/office-browser-e2e/run.sh prep
+      - name: Rootless Podman + systemd --user with linger
+        timeout-minutes: 5
+        run: bash .github/office-browser-e2e/run.sh userenv
+      - name: Public images by digest
+        timeout-minutes: 30
+        run: bash .github/office-browser-e2e/run.sh images
+      - name: Fresh install (scripts/install.sh)
+        timeout-minutes: 45
+        run: bash .github/office-browser-e2e/run.sh install
+      - name: Playwright (hash-pinned) and Chromium
+        timeout-minutes: 15
+        run: bash .github/office-browser-e2e/run.sh playwright
+      - name: tests/office_browser.py on the fresh install
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh office fresh-${{ matrix.install }}
+      - name: Restart the stack (nextcloud.target stopped and started, smoke test)
+        timeout-minutes: 30
+        run: bash .github/office-browser-e2e/run.sh restart
+      - name: tests/office_browser.py after the restart
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh office after-restart-${{ matrix.install }}
+      - name: Collect, scrub and summarize
+        id: final
+        if: always()
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh final
+      - name: Keep the results (logs and JSON only, scrubbed)
+        if: always() && steps.final.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: office-e2e-fresh-install-${{ matrix.install }}
+          path: ${{ runner.temp }}/office-e2e/results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  negative:
+    name: negative cases - saving refused, editing refused, welcome overlay not closing, then a positive control
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the test as of 284266a is read from the history
+      - name: Scratch directory of the run
+        run: echo "E2E_WORK=$RUNNER_TEMP/office-e2e" >> "$GITHUB_ENV"
+      - name: Prepare the runner (packages, LAN-like address, registry mirror)
+        timeout-minutes: 15
+        run: bash .github/office-browser-e2e/run.sh prep
+      - name: Rootless Podman + systemd --user with linger
+        timeout-minutes: 5
+        run: bash .github/office-browser-e2e/run.sh userenv
+      - name: Public images by digest
+        timeout-minutes: 30
+        run: bash .github/office-browser-e2e/run.sh images
+      - name: Fresh install (scripts/install.sh)
+        id: install
+        timeout-minutes: 45
+        run: bash .github/office-browser-e2e/run.sh install
+      - name: Playwright (hash-pinned) and Chromium
+        id: playwright
+        timeout-minutes: 15
+        run: bash .github/office-browser-e2e/run.sh playwright
+      - name: The test as of 284266a, for the record (expected to fail; not a gate)
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh original fresh
+      - name: tests/office_browser.py on the fresh install
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh office fresh-negative-job
+      # The cases run whenever the install did, so one run shows each of them; the job fails if any step failed.
+      - name: Negative - the gateway refuses WOPI PutFile, the test must fail at its save check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash .github/office-browser-e2e/run.sh negative-save 1
+      - name: Negative - a user who is no admin may not edit, the test must fail at its edit check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
+        timeout-minutes: 15
+        run: bash .github/office-browser-e2e/run.sh negative-edit 1
+      - name: Welcome overlay - its click event is lost, the test must close it with Escape and pass
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh welcome escape
+      - name: Welcome overlay - click event and Escape are lost, the test must fail with 'stayed open'
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh welcome stuck
+      - name: Positive control - faults removed, the test passes again
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.playwright.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh office after-negatives
+      - name: Collect, scrub and summarize
+        id: final
+        if: always()
+        timeout-minutes: 10
+        run: bash .github/office-browser-e2e/run.sh final
+      - name: Keep the results (logs and JSON only, scrubbed)
+        if: always() && steps.final.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: office-e2e-negative
+          path: ${{ runner.temp }}/office-e2e/results/
+          retention-days: 7
+          if-no-files-found: warn
