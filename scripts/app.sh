@@ -507,7 +507,7 @@ app_legacy_capture() {
 
 # app_rm_ordered <container>...: podman rm every container, removing a container's
 # dependents (whatever another still-existing container's --requires names) before the
-# container itself. Confirmed live on woowtechopenclaw: `podman rm nextcloud-app` first
+# container itself. Confirmed live on a production host: `podman rm nextcloud-app` first
 # (LEGACY_ALL's order) failed with "has dependent containers ... nextcloud-cron", because
 # the legacy nextcloud-cron sidecar was created with --requires=nextcloud-app, aborting the
 # cutover mid-flight after maintenance mode was already on. Rather than hard-coding "cron
